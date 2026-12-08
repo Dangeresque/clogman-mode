@@ -1,0 +1,30 @@
+{
+  "Runescroll of bloodbark": {
+    "recipes": [["Bloody notes"]],
+    "ignore_drop_sources": true,
+    "reason": "Shade Catacombs chests drop Bloody notes (a Collection Log item) until it has been read, and only then the scroll, so the chests are no route around the book."
+  },
+  "Runescroll of swampbark": {
+    "recipes": [["Tree wizards' journal"]],
+    "ignore_drop_sources": true,
+    "reason": "Shade Catacombs chests drop Tree wizards' journal (a Collection Log item) until it has been read, and only then the scroll, so the chests are no route around the journal."
+  },
+  "Bloodbark helm": {"extra_materials": ["Runescroll of bloodbark"], "reason": "Infusing bloodbark armour requires having read the Runescroll of bloodbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Bloodbark body": {"extra_materials": ["Runescroll of bloodbark"], "reason": "Infusing bloodbark armour requires having read the Runescroll of bloodbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Bloodbark legs": {"extra_materials": ["Runescroll of bloodbark"], "reason": "Infusing bloodbark armour requires having read the Runescroll of bloodbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Bloodbark gauntlets": {"extra_materials": ["Runescroll of bloodbark"], "reason": "Infusing bloodbark armour requires having read the Runescroll of bloodbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Bloodbark boots": {"extra_materials": ["Runescroll of bloodbark"], "reason": "Infusing bloodbark armour requires having read the Runescroll of bloodbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Swampbark helm": {"extra_materials": ["Runescroll of swampbark"], "reason": "Infusing swampbark armour requires having read the Runescroll of swampbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Swampbark body": {"extra_materials": ["Runescroll of swampbark"], "reason": "Infusing swampbark armour requires having read the Runescroll of swampbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Swampbark legs": {"extra_materials": ["Runescroll of swampbark"], "reason": "Infusing swampbark armour requires having read the Runescroll of swampbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Swampbark gauntlets": {"extra_materials": ["Runescroll of swampbark"], "reason": "Infusing swampbark armour requires having read the Runescroll of swampbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Swampbark boots": {"extra_materials": ["Runescroll of swampbark"], "reason": "Infusing swampbark armour requires having read the Runescroll of swampbark; the wiki recipe lists only the splitbark piece and runes."},
+  "Malformed infernal blend": {
+    "recipes": [["Oathplate shards"]],
+    "reason": "A failed-quenching byproduct of making infernal nuggets from Oathplate shards; the wiki has no recipe for it, so it would pass for a free base material and hide the shards from the whole Oathplate chain."
+  },
+  "Amulet of rancour (s)": {
+    "recipes": [["Amulet of rancour"]],
+    "reason": "A recolour made by using an Amulet of rancour on a man in the Morytania Spider Cave; the wiki has no recipe for it and it shares its name with no other page, so neither page siblings nor Revert links reach it."
+  }
+}
