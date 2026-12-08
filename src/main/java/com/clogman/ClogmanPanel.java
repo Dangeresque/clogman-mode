@@ -3,7 +3,6 @@ package com.clogman;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
 import net.runelite.api.widgets.ComponentID;
-import net.runelite.client.RuneLite;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.game.chatbox.ChatboxItemSearch;
@@ -13,16 +12,15 @@ import net.runelite.client.ui.PluginPanel;
 import net.runelite.client.ui.components.IconTextField;
 import net.runelite.client.ui.components.materialtabs.MaterialTab;
 import net.runelite.client.ui.components.materialtabs.MaterialTabGroup;
+import net.runelite.client.util.Filepath;
 
 import javax.inject.Inject;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
-import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.*;
 import java.awt.image.BufferedImage;
-import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -499,12 +497,26 @@ public class ClogmanPanel extends PluginPanel
         return false;
     }
 
-    private JFileChooser jsonChooser(String title)
+    /**
+     * Shows a JSON file dialog starting in the plugin's directory; null if cancelled.
+     */
+    private Filepath chooseJsonFile(Filepath.Chooser chooser, String title, String fileName)
     {
-        JFileChooser chooser = new JFileChooser(RuneLite.RUNELITE_DIR);
-        chooser.setDialogTitle(title);
-        chooser.setFileFilter(new FileNameExtensionFilter("JSON files", "json"));
-        return chooser;
+        try
+        {
+            chooser.setCurrentDirectory(plugin.getExportDirectory());
+        }
+        catch (IOException | RuntimeException e)
+        {
+            // The dialog's own default directory will do
+        }
+        chooser.setDialogTitle(title).addExtensionFilter("JSON files", "json");
+        if (fileName != null)
+        {
+            chooser.setFileName(fileName);
+        }
+        List<Filepath> chosen = chooser.showDialog(this);
+        return chosen == null || chosen.isEmpty() ? null : chosen.get(0);
     }
 
     private void onExport()
@@ -514,20 +526,16 @@ public class ClogmanPanel extends PluginPanel
             return;
         }
 
-        JFileChooser chooser = jsonChooser("Export unlocks");
-        chooser.setSelectedFile(new File(RuneLite.RUNELITE_DIR, "clogman-unlocks.json"));
-        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION)
+        // The chooser adds .json to a name without an extension
+        Filepath file = chooseJsonFile(new Filepath.Chooser().setIsSave().setDefaultExtension("json"),
+            "Export unlocks", "clogman-unlocks.json");
+        if (file == null)
         {
             return;
         }
 
-        File file = chooser.getSelectedFile();
-        if (!file.getName().toLowerCase().endsWith(".json"))
-        {
-            file = new File(file.getParentFile(), file.getName() + ".json");
-        }
         if (file.exists() && JOptionPane.showConfirmDialog(this,
-            file.getName() + " already exists. Overwrite?",
+            file.getFileName() + " already exists. Overwrite?",
             "Confirm Overwrite",
             JOptionPane.YES_NO_OPTION,
             JOptionPane.WARNING_MESSAGE) != JOptionPane.YES_OPTION)
@@ -539,7 +547,7 @@ public class ClogmanPanel extends PluginPanel
         {
             plugin.writeExport(file);
             JOptionPane.showMessageDialog(this,
-                "Exported unlocks to " + file.getName(),
+                "Exported unlocks to " + file.getFileName(),
                 "Export Complete",
                 JOptionPane.INFORMATION_MESSAGE);
         }
@@ -559,8 +567,8 @@ public class ClogmanPanel extends PluginPanel
             return;
         }
 
-        JFileChooser chooser = jsonChooser("Import unlocks");
-        if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION)
+        Filepath file = chooseJsonFile(new Filepath.Chooser().setIsOpen(), "Import unlocks", null);
+        if (file == null)
         {
             return;
         }
@@ -568,7 +576,7 @@ public class ClogmanPanel extends PluginPanel
         ClogmanPlugin.Export export;
         try
         {
-            export = plugin.readExport(chooser.getSelectedFile());
+            export = plugin.readExport(file);
         }
         catch (IOException e)
         {

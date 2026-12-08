@@ -28,6 +28,7 @@ import net.runelite.client.ui.ClientToolbar;
 import net.runelite.client.ui.NavigationButton;
 import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ColorUtil;
+import net.runelite.client.util.Filepath;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.Text;
 import okhttp3.OkHttpClient;
@@ -35,14 +36,11 @@ import okhttp3.OkHttpClient;
 import javax.inject.Inject;
 import java.awt.image.BufferedImage;
 import java.awt.Color;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
-import java.io.Writer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.time.Instant;
 import java.util.*;
 
@@ -1164,7 +1162,7 @@ public class ClogmanPlugin extends Plugin
      * Writes the unlock state to a file as item ID -> name maps. IDs are what import reads;
      * names are only there for humans. Nothing about the account goes in.
      */
-    public void writeExport(File file) throws IOException
+    public void writeExport(Filepath file) throws IOException
     {
         // Including saved IDs the current data doesn't know, so they aren't lost either
         Set<Integer> real = savedUnlocked.all();
@@ -1176,10 +1174,7 @@ public class ClogmanPlugin extends Plugin
         export.manualUnlocks = names(savedManuallyAdded.all());
         export.manualLocks = names(savedManuallyRemoved.all());
 
-        try (Writer writer = Files.newBufferedWriter(file.toPath(), StandardCharsets.UTF_8))
-        {
-            gson.newBuilder().setPrettyPrinting().create().toJson(export, writer);
-        }
+        export.write(gson, file);
         log.info("Exported {} unlocks, {} manual unlocks and {} locks to {}",
             real.size(), export.manualUnlocks.size(), export.manualLocks.size(), file);
     }
@@ -1200,40 +1195,19 @@ public class ClogmanPlugin extends Plugin
         return sorted;
     }
 
-    public Export readExport(File file) throws IOException
+    /**
+     * The directory export and import dialogs start in.
+     */
+    public Filepath getExportDirectory() throws IOException
     {
-        Export export;
-        try (Reader reader = Files.newBufferedReader(file.toPath(), StandardCharsets.UTF_8))
-        {
-            export = gson.fromJson(reader, Export.class);
-        }
-        catch (JsonParseException e)
-        {
-            throw new IOException("Not a valid Clogman export file.", e);
-        }
+        Filepath directory = getPluginDirectory();
+        directory.createDirectories();
+        return directory;
+    }
 
-        if (export == null || export.formatVersion < 1)
-        {
-            throw new IOException("Not a Clogman export file.");
-        }
-        if (export.formatVersion > Export.FORMAT_VERSION)
-        {
-            throw new IOException("This file was made by a newer version of Clogman Mode. Please update the plugin.");
-        }
-
-        if (export.unlocks == null)
-        {
-            export.unlocks = Collections.emptyMap();
-        }
-        if (export.manualUnlocks == null)
-        {
-            export.manualUnlocks = Collections.emptyMap();
-        }
-        if (export.manualLocks == null)
-        {
-            export.manualLocks = Collections.emptyMap();
-        }
-        return export;
+    public Export readExport(Filepath file) throws IOException
+    {
+        return Export.read(gson, file);
     }
 
     /**
@@ -2224,6 +2198,47 @@ public class ClogmanPlugin extends Plugin
         public Map<Integer, String> unlocks;        // Real collection log unlocks
         public Map<Integer, String> manualUnlocks;
         public Map<Integer, String> manualLocks;
+
+        void write(Gson gson, Filepath file) throws IOException
+        {
+            file.write(gson.newBuilder().setPrettyPrinting().create().toJson(this));
+        }
+
+        static Export read(Gson gson, Filepath file) throws IOException
+        {
+            Export export;
+            try (Reader reader = file.openReader())
+            {
+                export = gson.fromJson(reader, Export.class);
+            }
+            catch (JsonParseException e)
+            {
+                throw new IOException("Not a valid Clogman export file.", e);
+            }
+
+            if (export == null || export.formatVersion < 1)
+            {
+                throw new IOException("Not a Clogman export file.");
+            }
+            if (export.formatVersion > Export.FORMAT_VERSION)
+            {
+                throw new IOException("This file was made by a newer version of Clogman Mode. Please update the plugin.");
+            }
+
+            if (export.unlocks == null)
+            {
+                export.unlocks = Collections.emptyMap();
+            }
+            if (export.manualUnlocks == null)
+            {
+                export.manualUnlocks = Collections.emptyMap();
+            }
+            if (export.manualLocks == null)
+            {
+                export.manualLocks = Collections.emptyMap();
+            }
+            return export;
+        }
     }
 
     /**
