@@ -1,0 +1,89 @@
+name: Publish data
+
+# Regenerates v2/clog_restrictions.json from the OSRS Wiki and publishes it to
+# the data branch if it changed. generator/publish.py decides whether it may.
+
+on:
+  schedule:
+    # Off the hour, when fewer workflows compete to start
+    - cron: "43 4 * * *"
+  workflow_dispatch:
+    inputs:
+      publish_now:
+        description: Publish suspicious data without holding it first
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-data
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: generator
+    env:
+      REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+    steps:
+      # The token is only given to the steps that need it, so that nothing the
+      # generator depends on can push with it
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      - name: Get published data
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git init --quiet --initial-branch=data "$RUNNER_TEMP/published"
+          cd "$RUNNER_TEMP/published"
+          # 2 means there is no data branch yet, anything else is a real failure
+          status=0
+          git -c http.extraheader="$auth" ls-remote --exit-code --heads "$REPOSITORY_URL" refs/heads/data > /dev/null || status=$?
+          if [ "$status" = 0 ]; then
+            git -c http.extraheader="$auth" fetch --quiet --depth 1 "$REPOSITORY_URL" refs/heads/data
+            git reset --quiet --hard FETCH_HEAD
+          elif [ "$status" != 2 ]; then
+            exit "$status"
+          fi
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Test
+        run: uv run --locked python -m unittest discover -s tests
+
+      - name: Regenerate
+        env:
+          PUBLISH_NOW: ${{ inputs.publish_now && '--publish-now' || '' }}
+        run: uv run --locked python publish.py "$RUNNER_TEMP/published" $PUBLISH_NOW
+
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          auth="Authorization: Basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          cd "$RUNNER_TEMP/published"
+          git add --all
+          if git diff --cached --quiet; then
+            echo "Nothing to publish"
+            exit 0
+          fi
+          message="Update state"
+          if ! git diff --cached --quiet -- v2; then
+            message="Update data"
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit --quiet --message "$message"
+          git -c http.extraheader="$auth" push --quiet "$REPOSITORY_URL" HEAD:refs/heads/data
