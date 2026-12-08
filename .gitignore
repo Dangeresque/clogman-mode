@@ -18,3 +18,11 @@ out/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Python (data generator)
+.venv/
+generator/cache/
+generator/output/
+__pycache__/
+*.pyc
+.pytest_cache/

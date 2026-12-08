@@ -1,0 +1,298 @@
+# Clogman Mode Blocking Rules
+
+This document is the canonical specification of what Clogman Mode blocks and why.
+It covers how the restriction data is built, the data file format, the plugin's
+config options, the checks every data update must pass, and the limits of what a
+RuneLite plugin can enforce.
+
+## 1. Core principle
+
+> An item is blocked if, and only if, **every** way to obtain it (directly or by
+> crafting/upgrading) requires at least one Collection Log item the player has not
+> unlocked, unless an Unlock Exception the player has turned on exempts that route.
+
+Examples:
+
+- **Tormented bracelet** needs Zenyte shard and Onyx. It stays blocked until both
+  are unlocked.
+- **Amulet of fury** needs Onyx. Manually locking Onyx keeps the amulet blocked
+  too.
+- **Onyx bolt tips** can be cut from Onyx, but they are also sold in a shop, so
+  they are never blocked.
+
+Everything follows from general rules that implement this principle. The engine
+does not use per-item special cases, name-suffix regexes or hand-written
+dependency lists. The only manual input is a small, auditable
+`manual_recipe_additions.json` for real game mechanics that the OSRS Wiki's
+recipe tables do not record (see Rule 2).
+
+## 2. Data sources and ownership
+
+| Source | Runs in | Produces |
+|---|---|---|
+| OSRS Wiki: `Module:Collection_log/data.json`, the Bucket API (`infobox_item`, `recipe` with `page_name_sub`, `storeline`, `dropsline`) and wikitext `options` for multi-page item titles | Daily GitHub Action (Python generator) | `v2/clog_restrictions.json` and a human-readable `CHANGELOG.md` on the `data` branch |
+| Live OSRS client (Collection Log enums `2102` / `3721`) | Plugin (Java 11) | Blocks any Collection Log slot added to the game after the last data refresh, tracks the player's unlocks and enforces restrictions |
+
+The generator is the only source of blocking rules. The plugin reads its output
+and adds nothing except brand-new Collection Log slots read from the live client.
+
+## 3. Data format: `v2/clog_restrictions.json`
+
+The schema version is part of the path, so an older plugin can never misread
+newer data. A future breaking change moves to `v3/`.
+
+### Top level
+
+| Field | Meaning |
+|---|---|
+| `schemaVersion` | Always `2` for this format. The plugin rejects any other value. |
+| `revision` | Monotonic integer. `0` is the bootstrap copy bundled in the plugin jar. `1` and up are assigned only by the `data` branch publisher. |
+| `generated` | UTC timestamp of the generator run. |
+| `stats` | Source counts and summary counts used by the CI gates. |
+| `collectionLogItems` | Map keyed by each Collection Log slot's primary item ID. |
+| `derivedItems` | Array of non-clog items that are clog-restricted. |
+
+The jar's bundled copy is always either the `revision: 0` bootstrap or a
+byte-for-byte copy of a published `v2/clog_restrictions.json` from the `data`
+branch, so a local build never claims a revision the `data` branch did not
+publish.
+
+### `collectionLogItems`
+
+Keyed by primary item ID (a string), so same-named slots stay separate. For
+example, the Graceful hood slots `11850` (Rooftop Agility), `21061` (Brimhaven
+Agility Arena) and `30045` (Colossal Wyrm Agility) are three distinct entries.
+Dependencies everywhere in the file refer to Collection Log items by these
+primary IDs.
+
+```json
+"6573": {
+  "name": "Onyx",
+  "tabs": ["Chambers of Xeric"],
+  "all_ids": [6573],
+  "craftable_from": [[6571]]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Display name. |
+| `tabs` | Collection Log tabs the slot appears in. |
+| `all_ids` | Every item ID that counts as this slot, such as charged or alternate versions. |
+| `craftable_from` | Optional. Subset-minimal sets of *other* Collection Log items that can craft this one. Example: Onyx from Uncut onyx. |
+| `shop_buyable` | Optional, present only when `true`. An NPC shop stocks the item. |
+
+### `derivedItems`
+
+An array sorted by `min(item_ids)`. Entries are not keyed by name, so no name
+collisions or disambiguation strings are needed.
+
+```json
+{
+  "name": "Tormented bracelet",
+  "item_ids": [19544],
+  "clog_dependencies": [[6573, 19529]]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `name` | Display name. |
+| `item_ids` | Item IDs this entry owns. |
+| `clog_dependencies` | Subset-minimal alternative sets of Collection Log IDs. The item is unlocked when **any one** set is fully unlocked. Here: Onyx and Zenyte shard. |
+| `drop_obtainable` | Optional, present only when `true`. The item also drops directly from a monster or reward. |
+| `clog_dependencies_drop_free` | Optional. Dependencies when drop-obtainable derived items (the item itself or any intermediate) count as free. An empty array `[]` means the item is unrestricted in that mode. Absent means unchanged from `clog_dependencies`. |
+
+## 4. How the blocklist is built
+
+### Rule 1: Identity and disambiguation
+
+- Every wiki item is identified by `(page_name, item_name)`, never by display name
+  alone. Recipe outputs and materials are resolved with `page_name_sub` and the
+  page they appear on.
+- Same-named Collection Log slots stay distinct (the three Graceful sets, the
+  Chompy bird hats, the two Rum slots). Each slot maps to its own identity, so
+  `all_ids` never leak between slots.
+- If a recipe names a material that matches several Collection Log slots by
+  display name, the material resolves to an **OR** over those slots.
+- Some Collection Log IDs are placeholder IDs that appear on no wiki item page.
+  Each slot is mapped by item ID first, then by default-version display name (for
+  example, the Coal bag slot `25627` maps to the real Coal bag `12019`; Gem bag,
+  Plank sack and Unsired work the same way). If both fail, the slot maps to its
+  own ID only and is logged. Today that applies only to the four Golden special
+  attack slots (`24868`-`24871`).
+
+### Rule 2: Building the dependency graph
+
+The graph comes from four general sources:
+
+1. **Wiki recipes**, disambiguated by `page_name_sub`.
+2. **`manual_recipe_additions.json`**, for gates the wiki's material tables do not
+   record. Examples:
+   - Runescroll of bloodbark (`25481`) and Runescroll of swampbark (`25478`)
+     depend on the Collection Log items Bloody notes (`25476`) and Tree wizards'
+     journal (`25474`). Each Bloodbark and Swampbark armour piece requires having
+     read its runescroll. The runescrolls' drop sources are ignored, so the Shade
+     Catacombs chests cannot bypass the book when drops count as free.
+   - Malformed infernal blend comes only from failed smithing with Oathplate
+     shards.
+3. **Wiki page siblings** (applied repeatedly until nothing changes). An item on
+   the same wiki page as other versions, with no recipe of its own, inherits an
+   OR over its siblings when every sibling with a known origin is clog-restricted
+   and the item is neither shop-buyable nor an ingredient of its siblings. This
+   covers charging, imbuing, decanting, pet transmogs and `(l)` / `(broken)` /
+   `(inactive)` states without any name-suffix rules. These variants are
+   recorded so that a direct drop of a charged or alternate form never counts as
+   drop-free.
+4. **Multi-page Revert / Dismantle links.** An item with no recipe, sibling link,
+   shop or drop of its own, whose wiki `options` include `Revert` or `Dismantle`
+   and whose display name matches restricted items on other pages, is linked as an
+   OR over all of those items. Example: the Trailblazer Reloaded infernal
+   cosmetics (`30342`, `30343`, `30345`-`30348`) revert to the restricted base
+   items, so they inherit those restrictions. Gauntlet crystal tools, rotten weapons, Deadman weapons,
+   Castle Wars cloaks and Graceful recolours are correctly left untouched by this
+   rule.
+
+### Rule 3: Cycles and minimal dependency sets
+
+- **Unsourced cycles.** Items whose every recipe loops back with no outside entry
+  point (dyed capes, elemental staves, Crystal crown recolours) must enter
+  the game from some clog-free source the wiki does not record, so they are
+  treated as free base items. The generator logs these items and CI gates any
+  change to the set.
+- **Cheapest-first fixpoint.** A recipe cannot satisfy itself through a cycle (for
+  example, Crystal helm and Crystal helm (Iorwerth) do not unlock each other).
+- **Subset-minimal sets.** Only strict supersets are dropped: `{A}` and `{B, C}`
+  are both kept, `{A, B}` is dropped when `{A}` exists. Sets are put in a
+  canonical order (smallest first, then by sorted members) before a cap of 50
+  sets per item is applied.
+- An item is restricted if no non-circular path resolves to the empty set.
+
+### Rule 4: Alternative unlock routes
+
+- **`craftable_from`**: subset-minimal sets of *other* Collection Log items that
+  craft a Collection Log item, excluding self-loops.
+- **`shop_buyable`**: set on any Collection Log item that an NPC shop stocks.
+  Some reward shops credit the Collection Log on purchase (for example, Graceful
+  from Grace's shop in the Rogues' Den); others do not.
+- **Shop-sold non-clog items** (currently Crystal bow, Crystal shield and Onyx bolt
+  tips) are treated as clog-free base items, so they and anything made only from
+  them are never blocked.
+- **`drop_obtainable`**: a second resolution pass over the same graph treats as
+  free every item that drops directly, except Collection Log items, their
+  variants and items whose drop sources are ignored by Rule 2. The result ships
+  as `clog_dependencies_drop_free` only when it differs from
+  `clog_dependencies`. Example: Splitbark body drops from the Chaos Fanatic, so in
+  this pass Bloodbark body no longer needs Fine cloth.
+
+### Rule 5: Pruning no-op restrictions
+
+A derived item's restriction is dropped as pointless only when **all four** of
+these hold:
+
+1. The derived item has no tradeable IDs.
+2. Every Collection Log item in its dependency sets is untradeable.
+3. No recipe path below it passes through a tradeable, clog-gated intermediate.
+   Example: plain Soulreaper axe stays restricted, so the untradeable Soulreaper
+   axe (o) made from it stays restricted too.
+4. None of its dependency Collection Log items is `shop_buyable`. Otherwise a
+   player could buy the untradeable clog item from a shop that does not credit
+   the log and freely use everything made from it (for example, the Golden
+   prospector set, Abyssal lantern variants and the Gem sack).
+
+If all four hold, the player can only ever own the item after unlocking its
+dependencies, so the restriction adds nothing.
+
+## 5. CI invariants
+
+Every daily data run and every pull request touching the generator must pass:
+
+1. **Unique ID ownership.** Every item ID belongs to at most one entry across
+   `collectionLogItems` and `derivedItems`. IDs claimed by several wiki names or
+   pages are assigned deterministically: default version first, then the lowest
+   page title. A new ownership conflict puts publishing on a 3-day hold.
+   At runtime, if a live Collection Log slot's ID also appears in `derivedItems`,
+   the Collection Log entry wins and the derived entry is ignored for that ID.
+2. **Bounded self-ID slots.** The set of Collection Log slots that map only to
+   their own ID (today, the four Golden special attacks) may not grow.
+   An unexpected collapse of an ambiguous material name onto Collection Log
+   slots (Rule 1) also fails the run, and any change to the set of unsourced
+   cycle items (Rule 3) is gated.
+3. **Zero unresolved manual entries.** Every output and material in
+   `manual_recipe_additions.json` must resolve to a wiki item.
+4. **Zero unexpected restricted derived items without an item ID.** Only
+   non-inventory POH and Sailing facilities are allowlisted.
+5. **Tradeability is complete.** Every Grand Exchange tradeable item ID is known
+   to the generator, so a missing wiki `tradeable` flag cannot silently enable
+   Rule 5 pruning.
+6. **Determinism.** Two runs with different `PYTHONHASHSEED` values produce
+   byte-identical output.
+7. **Source and diff gates.** The run fails on any API error, a truncated Bucket
+   page, a loss of more than 50% of any source, or a reference to a Collection Log
+   ID that does not exist. Large swings (more than 5% of IDs added, more than 2%
+   removed, or more than 5% of entries changed) put publishing on a 3-day hold
+   that clears on its own.
+
+## 6. Plugin config
+
+### Restrictions
+
+Ticked means the restriction is enforced.
+
+| Option | Default | Behaviour |
+|---|---|---|
+| Restrict Grand Exchange | On | Locked items are greyed out in Grand Exchange search results, and clicking one is blocked with a chat message listing what unlocks it. Applies at the Grand Exchange (region `12598`) on standard worlds. |
+| Restrict Item Usage | On | Locked items are greyed out and their restricted menu actions are blocked. |
+| Restrict Bank Withdraw | On | `Withdraw` options are blocked for locked items in the bank. |
+
+Restricted menu actions are verbs that gain value from an item: `Wear`,
+`Wield`, `Equip`, `Eat`, `Drink`, `Use`, `Read`, `Open`, `Rub`, `Break`,
+`Activate`, `Commune`, `Fill`, `Operate`, `Invigorate`, `Charge`, `Teleport` and
+`Attach`. Verbs that extract resources (`Empty`, `Uncharge`, `Dismantle`,
+`Revert`, `Detach`) are never blocked, so a data update or a manual lock can
+never trap a player's materials inside an item.
+
+### Unlock Exceptions
+
+This section is collapsed by default. Every option has the same polarity:
+unticked is strict, ticked relaxes the rules. Manual unlocks and manual locks
+always override these options; a manually locked item stays locked along with
+everything that depends on it.
+
+| Option (`keyName`) | Default | Behaviour |
+|---|---|---|
+| Unlock When Craftable (`unlockCraftableClogItems`) | On | A Collection Log item unlocks once you have unlocked the Collection Log items needed to craft it. Example: Onyx unlocks with Uncut onyx. |
+| Unlock All Clue Items (`unlockAllClueItems`) | Off | All Treasure Trail Collection Log items, and items made only from them, are unlocked. |
+| Unlock All Shop-Buyable Items (`unlockAllShopBuyable`) | Off | Collection Log items stocked by an NPC shop are unlocked. Example: Uncut onyx, sold for Tokkul. Includes reward shops that do credit the log. |
+| Unlock All Drop-Obtainable Derived Items (`unlockAllDropObtainable`) | Off | Derived items that also drop directly are unlocked and stop counting as dependencies for items made from them. Example: Splitbark body drops from the Chaos Fanatic, so Bloodbark body no longer needs Fine cloth. Never applies to Collection Log items, since getting one as a drop is what fills the slot. |
+
+These options replace the older `restrict*` rule options, which had the opposite
+polarity. On the first start after upgrading, the plugin migrates each legacy key
+once to its exact inverse, so existing players keep identical behaviour.
+
+### Data updates
+
+| Option (`keyName`) | Default | Behaviour |
+|---|---|---|
+| Keep Data Up To Date (`keepUpToDate`) | On | Once a day, downloads `v2/clog_restrictions.json` from the `data` branch of `Dangeresque/clogman-mode`. A new file is applied only while logged out. If the download fails or the file fails validation, the plugin keeps the newest valid copy it has, falling back to the bundled one. |
+
+Collection Log slots added to the game since the last data refresh are read from
+the live client and blocked immediately, whatever this option is set to.
+
+## 7. Enforcement scope and honour-system limits
+
+The plugin can only act on what RuneLite exposes: menu entries, widgets and item
+containers. Some things cannot be prevented and rely on the player's honour:
+
+- **Passive effects.** Items that work just by being carried (for example, a
+  Rune pouch supplying runes, or tools such as a Dragon pickaxe used automatically
+  by a skilling action) have no menu action to block.
+- **Already-equipped items.** The plugin cannot unequip anything. When a locked
+  item is equipped, it shows a chat warning once per item per session.
+- **Grand Exchange edge cases.** Modifying an existing offer and the "buy again"
+  history bypass the search results, so they are not blocked.
+- **Trading, ground items and other players.** Picking up, trading for or
+  receiving a locked item is not blocked. Using it is.
+- **Manual overrides.** Players can unlock or lock any item by hand from the side
+  panel. The rules in this document describe the default experience, not a
+  tamper-proof one.
