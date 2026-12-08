@@ -27,16 +27,23 @@ public interface ClogmanConfig extends Config
     String unlockExceptionsSection = "unlockExceptions";
 
     @ConfigSection(
+        name = "Data Updates",
+        description = "Where the list of restricted items comes from",
+        position = 2
+    )
+    String dataUpdatesSection = "dataUpdates";
+
+    @ConfigSection(
         name = "Notifications",
         description = "Configure unlock notifications",
-        position = 2
+        position = 3
     )
     String notificationsSection = "notifications";
 
     @ConfigSection(
         name = "Visual",
         description = "Configure visual appearance",
-        position = 3
+        position = 4
     )
     String visualSection = "visual";
 
@@ -128,6 +135,20 @@ public interface ClogmanConfig extends Config
     default boolean unlockAllDropObtainable()
     {
         return false;
+    }
+
+    // === DATA UPDATES SECTION ===
+
+    @ConfigItem(
+        keyName = "keepUpToDate",
+        name = "Keep Data Up To Date",
+        description = "Once a day, download the latest list of restricted items from GitHub instead of waiting for a plugin update. New data is only used while logged out. Default: On.",
+        section = dataUpdatesSection,
+        position = 0
+    )
+    default boolean keepUpToDate()
+    {
+        return true;
     }
 
     // === NOTIFICATIONS SECTION ===

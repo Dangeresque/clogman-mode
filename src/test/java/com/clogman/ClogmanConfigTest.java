@@ -58,6 +58,16 @@ public class ClogmanConfigTest
         assertTrue(items.get("unlockAllClueItems").description().endsWith("Default: Off."));
         assertTrue(items.get("unlockAllShopBuyable").description().endsWith("Default: Off."));
         assertTrue(items.get("unlockAllDropObtainable").description().endsWith("Default: Off."));
+        assertTrue(items.get("keepUpToDate").description().endsWith("Default: On."));
+    }
+
+    @Test
+    public void keepUpToDateIsInDataUpdates() throws Exception
+    {
+        assertEquals(ClogmanConfig.dataUpdatesSection, items().get("keepUpToDate").section());
+        Field field = ClogmanConfig.class.getField("dataUpdatesSection");
+        assertEquals("Data Updates", field.getAnnotation(ConfigSection.class).name());
+        assertEquals(2, field.getAnnotation(ConfigSection.class).position());
     }
 
     @Test

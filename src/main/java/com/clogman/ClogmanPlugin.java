@@ -30,6 +30,7 @@ import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ColorUtil;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.Text;
+import okhttp3.OkHttpClient;
 
 import javax.inject.Inject;
 import java.awt.image.BufferedImage;
@@ -42,11 +43,14 @@ import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.time.Instant;
 import java.util.*;
 
 @Slf4j
 @PluginDescriptor(
     name = "Clogman Mode",
+    // Names the plugin's data directory, where downloaded restriction data is kept
+    internalName = "clogman-mode",
     description = "Restricts item usage based on collection log unlocks and item dependencies",
     tags = {"collection", "log", "clog", "bronzeman", "restriction", "ironman"}
 )
@@ -56,6 +60,7 @@ public class ClogmanPlugin extends Plugin
     private static final String UNLOCKED_ITEMS_KEY = "unlockedItems";
     private static final String MANUALLY_ADDED_KEY = "manuallyAdded";
     private static final String MANUALLY_REMOVED_KEY = "manuallyRemoved";
+    private static final String KEEP_UP_TO_DATE_KEY = "keepUpToDate";
 
     // Fired once per obtained item, for the whole log, the tick after the collection log opens
     private static final int COLLECTION_LOG_ITEM_SCRIPT = 4100;
@@ -121,6 +126,9 @@ public class ClogmanPlugin extends Plugin
     private Gson gson;
 
     @Inject
+    private OkHttpClient okHttpClient;
+
+    @Inject
     private ClogmanOverlay overlay;
 
     @Inject
@@ -136,6 +144,14 @@ public class ClogmanPlugin extends Plugin
 
     // Whether the game's own collection log has been read since the data was loaded
     private boolean liveLogRead = false;
+
+    // The restriction data in use, before the game's own collection log is added to it, and any
+    // data waiting for the player to log out. Null if the bundled data could not be read.
+    private volatile DataSwitch dataSwitch;
+
+    // Null if there is no place to keep downloaded data
+    private volatile DataDownloader downloader;
+    private volatile RestrictionData bundledData;
 
     // Saved unlocks of the current player. Only the IDs in the current data are in the sets
     // below; the others are kept aside and saved again, so an older data file loses nothing.
@@ -211,6 +227,8 @@ public class ClogmanPlugin extends Plugin
 
         clientToolbar.addNavigation(navButton);
 
+        checkForNewerData();
+
         if (client.getGameState() == GameState.LOGGED_IN)
         {
             clientThread.invoke(() ->
@@ -236,6 +254,12 @@ public class ClogmanPlugin extends Plugin
         overlayManager.remove(popupOverlay);
         popupOverlay.clear();
         clientToolbar.removeNavigation(navButton);
+        DataDownloader source = downloader;
+        if (source != null)
+        {
+            source.cancel();
+            downloader = null;
+        }
         forgetPlayer();
         panel = null;
         navButton = null;
@@ -278,24 +302,136 @@ public class ClogmanPlugin extends Plugin
 
     private void loadRestrictionData()
     {
+        downloader = null;
+        dataSwitch = null;
+
+        bundledData = readBundledData();
+        if (bundledData == null)
+        {
+            return;
+        }
+
+        try
+        {
+            downloader = new DataDownloader(okHttpClient, gson, DataDownloader.URL, new DataFile(getPluginDirectory()), bundledData);
+        }
+        catch (IOException | RuntimeException e)
+        {
+            log.warn("No place to keep downloaded restriction data, using the bundled data only", e);
+        }
+        RestrictionData best = bestLocalData(downloader);
+        dataSwitch = new DataSwitch(best);
+        useData(best);
+    }
+
+    private RestrictionData readBundledData()
+    {
         try (InputStream is = getClass().getResourceAsStream("/clog_restrictions.json"))
         {
             if (is == null)
             {
                 log.error("Could not find clog_restrictions.json in resources");
-                return;
+                return null;
             }
-
-            RestrictionData data = RestrictionData.parse(gson, new InputStreamReader(is, StandardCharsets.UTF_8));
-            clogIndex = new ClogIndex(data.collectionLogItems, data.derivedItems);
-            liveLogRead = false;
-            log.info("Loaded restriction data revision {} ({}): {} collection log items, {} derived items",
-                data.revision, data.generated, data.collectionLogItems.size(), data.derivedItems.size());
+            return RestrictionData.parse(gson, new InputStreamReader(is, StandardCharsets.UTF_8));
         }
         catch (Exception e)
         {
             log.error("Failed to load restriction data", e);
+            return null;
         }
+    }
+
+    /**
+     * The newest usable data kept from a download if Keep Data Up To Date is on, otherwise the
+     * bundled data. Reads the disk, so best kept off the client thread.
+     */
+    private RestrictionData bestLocalData(DataDownloader source)
+    {
+        return config.keepUpToDate() && source != null ? source.loadBest() : bundledData;
+    }
+
+    /**
+     * Starts using other data. The game's own collection log is read again for it on the next login.
+     */
+    private void useData(RestrictionData newData)
+    {
+        clogIndex = new ClogIndex(newData.collectionLogItems, newData.derivedItems);
+        liveLogRead = false;
+        log.info("Using restriction data revision {} ({}): {} collection log items, {} derived items",
+            newData.revision, newData.generated, newData.collectionLogItems.size(), newData.derivedItems.size());
+    }
+
+    /**
+     * Downloads newer data if Keep Data Up To Date is on and it is time to. Data that comes is used
+     * once logged out.
+     */
+    private void checkForNewerData()
+    {
+        DataDownloader source = downloader;
+        DataSwitch target = dataSwitch;
+        if (!config.keepUpToDate() || source == null || target == null)
+        {
+            return;
+        }
+
+        source.check(Instant.now(), target.inUse(), newer -> clientThread.invoke(() ->
+        {
+            // The plugin, or the option, may have been turned off since
+            if (source == downloader && config.keepUpToDate() && target.offerNewer(newer))
+            {
+                usePendingData();
+            }
+        }));
+    }
+
+    /**
+     * Starts using the data waiting in dataSwitch, unless the player is in the game. Must be called
+     * on the client thread.
+     */
+    private void usePendingData()
+    {
+        DataSwitch target = dataSwitch;
+        RestrictionData applied = target != null ? target.apply(isLoggedOut(client.getGameState())) : null;
+        if (applied != null)
+        {
+            useData(applied);
+            refreshPanel();
+        }
+    }
+
+    static boolean isLoggedOut(GameState state)
+    {
+        return state == GameState.UNKNOWN || state == GameState.STARTING
+            || state == GameState.LOGIN_SCREEN || state == GameState.LOGIN_SCREEN_AUTHENTICATOR;
+    }
+
+    /**
+     * Keep Data Up To Date was toggled: switch to the kept or the bundled data once logged out, and
+     * check for newer data if it is on. Saved unlocks are untouched, as IDs the data in use doesn't
+     * know are kept aside.
+     */
+    private void onKeepUpToDateChanged()
+    {
+        DataDownloader source = downloader;
+        DataSwitch target = dataSwitch;
+        if (source == null || target == null)
+        {
+            return;
+        }
+
+        source.cancel();
+        // Read here, off the client thread
+        RestrictionData best = bestLocalData(source);
+        clientThread.invoke(() ->
+        {
+            if (source == downloader)
+            {
+                target.switchTo(best);
+                usePendingData();
+                checkForNewerData();
+            }
+        });
     }
 
     /**
@@ -361,6 +497,8 @@ public class ClogmanPlugin extends Plugin
             forgetPlayer();
             popupOverlay.clear();
             loggingIn = false;
+            usePendingData();
+            checkForNewerData();
         }
     }
 
@@ -374,6 +512,12 @@ public class ClogmanPlugin extends Plugin
 
         // Recalculate available items when any restriction setting that changes
         // what counts as unlocked is toggled
+        if (event.getKey().equals(KEEP_UP_TO_DATE_KEY))
+        {
+            onKeepUpToDateChanged();
+            return;
+        }
+
         if (UnlockExceptionsMigration.RENAMED_KEYS.containsValue(event.getKey()))
         {
             // Config changes come from the Swing thread; the unlock sets belong to the client thread
@@ -459,6 +603,13 @@ public class ClogmanPlugin extends Plugin
         recalculateAvailableItems();
         warnAboutEquippedItems();
 
+        DataSwitch target = dataSwitch;
+        Integer updatedRevision = target != null ? target.takeUpdatedRevision() : null;
+        if (updatedRevision != null)
+        {
+            sendDataUpdatedMessage(updatedRevision);
+        }
+
         // Send reminder to open collection log if no items synced yet
         if (unlockedClogItems.isEmpty())
         {
@@ -468,6 +619,21 @@ public class ClogmanPlugin extends Plugin
         refreshPanel();
 
         return true; // Stop retrying
+    }
+
+    private void sendDataUpdatedMessage(int revision)
+    {
+        String message = new ChatMessageBuilder()
+            .append(ChatColorType.HIGHLIGHT)
+            .append("Clogman Mode: ")
+            .append(ChatColorType.NORMAL)
+            .append("Restricted item data updated to revision " + revision + ".")
+            .build();
+
+        chatMessageManager.queue(QueuedMessage.builder()
+            .type(ChatMessageType.CONSOLE)
+            .runeLiteFormattedMessage(message)
+            .build());
     }
 
     private void sendReminderMessage()

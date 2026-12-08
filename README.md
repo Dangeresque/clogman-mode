@@ -60,7 +60,10 @@ Exactly what is blocked, and why, is specified in [docs/BLOCKING_RULES.md](docs/
 #### Restricted item data
 The plugin includes a pre-generated JSON file (`clog_restrictions.json`) containing collection log items, derived items with their clog dependencies, and clog items craftable from other clog items. It is built by the generator in [`generator/`](generator/).
 
-Collection log slots added to the game after that file was built are read from the game's own collection log on login and restricted right away. Items made from them follow with the next data update.
+#### Data updates
+The data is regenerated from the wiki every day. With **Keep Data Up To Date** on (the default, under **Data Updates**), the plugin checks once a day for a newer copy on the `data` branch of this repository on GitHub, instead of waiting for a plugin update. GitHub sees your IP address when it does; nothing about you or your account is sent. A download is only used if it passes the plugin's checks, and only while you are logged out, so nothing becomes locked in the middle of the game. You'll get a chat message on your next login when that happens. Turn the option off to go back to the data that came with the plugin; your unlocks are kept either way.
+
+Collection log slots added to the game after the data was built are read from the game's own collection log on login and restricted right away, whatever this option is set to. Items made from them follow with the next data update.
 
 #### Attribution
 Item, recipe, shop and drop data comes from the [Old School RuneScape Wiki](https://oldschool.runescape.wiki/), licensed under [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/).
