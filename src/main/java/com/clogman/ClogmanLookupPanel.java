@@ -40,6 +40,8 @@ class ClogmanLookupPanel extends JPanel
 
     private final List<Entry> index = new ArrayList<>();
     private final Map<Integer, Entry> clogEntries = new HashMap<>();
+    // The collection log items the index was built from, to notice when slots are added
+    private Map<Integer, ClogmanPlugin.ClogItem> indexedItems;
     private final Map<Integer, ImageIcon> iconCache = new HashMap<>();
 
     private final IconTextField searchField = new IconTextField();
@@ -123,6 +125,16 @@ class ClogmanLookupPanel extends JPanel
      */
     void refresh()
     {
+        // Collection log slots may have been added since
+        if (plugin.getCollectionLogItems() != indexedItems)
+        {
+            buildIndex();
+            // What is shown may no longer exist
+            selected = null;
+            results.clearSelection();
+            showHint(HINT);
+            search();
+        }
         if (selected != null)
         {
             show(selected);
@@ -132,18 +144,22 @@ class ClogmanLookupPanel extends JPanel
 
     private void buildIndex()
     {
-        for (Map.Entry<Integer, ClogmanPlugin.ClogItem> e : plugin.getCollectionLogItems().entrySet())
+        index.clear();
+        clogEntries.clear();
+        indexedItems = plugin.getCollectionLogItems();
+        for (Map.Entry<Integer, ClogmanPlugin.ClogItem> e : indexedItems.entrySet())
         {
             Entry entry = new Entry(e.getKey(), e.getValue().name, e.getValue(), null);
             index.add(entry);
             clogEntries.put(e.getKey(), entry);
         }
-        for (ClogmanPlugin.DerivedItem derived : plugin.getDerivedItems().values())
+        for (ClogmanPlugin.DerivedItem derived : plugin.getDerivedItems())
         {
-            if (!derived.getAllItemIds().isEmpty())
-            {
-                index.add(new Entry(derived.getAllItemIds().get(0), capitalize(derived.name), null, derived));
-            }
+            // An ID a collection log item has is that item's, not this one's
+            derived.getAllItemIds().stream()
+                .filter(id -> !plugin.isClogItemId(id))
+                .findFirst()
+                .ifPresent(id -> index.add(new Entry(id, capitalize(derived.name), null, derived)));
         }
         index.sort(Comparator.comparing(e -> e.lowerName));
     }
@@ -219,10 +235,10 @@ class ClogmanLookupPanel extends JPanel
 
         if (entry.clog != null)
         {
-            // Crafting only counts as an unlock while the craftable-from toggle
-            // allows it, so don't advertise recipes that currently do nothing
+            // Crafting only counts as an unlock while Unlock When Craftable is
+            // on, so don't advertise recipes that currently do nothing
             List<List<Integer>> recipes = entry.clog.getCraftableFrom();
-            if (!recipes.isEmpty() && !plugin.getConfig().restrictCraftableUnlocks())
+            if (!recipes.isEmpty() && plugin.getConfig().unlockCraftableClogItems())
             {
                 addWays("Or craft it from", recipes);
             }
@@ -259,11 +275,11 @@ class ClogmanLookupPanel extends JPanel
 
         detail.add(section("Also drops directly"));
 
-        // Worth calling out only in the non-obvious case: the drop setting is
-        // off, yet this item is still restricted because the drop itself is
+        // Worth calling out only in the non-obvious case: drops count as free,
+        // yet this item is still restricted because the drop itself is
         // gated (the shade chest only drops a runescroll once you have read
         // the matching book).
-        if (!plugin.getConfig().restrictDropObtainable()
+        if (plugin.getConfig().unlockAllDropObtainable()
             && !plugin.getEffectiveDependencies(entry.derived).isEmpty())
         {
             detail.add(wrapped("This drop is itself gated by the requirements below.",
@@ -392,15 +408,15 @@ class ClogmanLookupPanel extends JPanel
      */
     private String unlockReason(ClogmanPlugin.ClogItem clog)
     {
-        if (!plugin.getConfig().restrictClueItems() && isClueItem(clog))
+        if (plugin.getConfig().unlockAllClueItems() && isClueItem(clog))
         {
-            return "unlocked by the Clue Items rule";
+            return "unlocked by Unlock All Clue Items";
         }
-        if (!plugin.getConfig().restrictShopBuyable() && clog.isShopBuyable())
+        if (plugin.getConfig().unlockAllShopBuyable() && clog.isShopBuyable())
         {
-            return "unlocked by the Shop-Buyable rule";
+            return "unlocked by Unlock All Shop-Buyable Items";
         }
-        return craftedVia(clog) != null ? "unlocked via crafting" : "unlocked by an unlock rule";
+        return craftedVia(clog) != null ? "unlocked via crafting" : "unlocked by an Unlock Exception";
     }
 
     private boolean isClueItem(ClogmanPlugin.ClogItem clog)

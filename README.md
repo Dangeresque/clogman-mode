@@ -43,18 +43,25 @@ Items crafted from collection log items are also restricted until you unlock the
 #### Restriction logic
 An item is only restricted if **every** way to get it requires collection log items. If there's any recipe that doesn't need a clog item, the item won't be restricted.
 
-#### Unlock rules
-The **Unlock Rules** settings decide what counts as unlocked. Tick to restrict. The defaults are recommended, but customise them however you like.
+#### Unlock Exceptions
+The **Unlock Exceptions** settings (collapsed by default) relax what counts as unlocked. Unticked is strict, ticked relaxes the rules. The defaults are recommended, but customise them however you like.
 
-- **Clue Items** - Treasure Trail rewards.
-- **Craftable-From** - clog items craftable from other clog items, e.g. Onyx from Uncut onyx. Off by default.
-- **Shop-Buyable** - clog items sold in shops, e.g. Uncut onyx for tokkul. Blanket: also covers reward shop gear like Graceful and Void, where buying *is* how you earn the slot.
-- **Drop-Obtainable** - derived items that also drop directly, e.g. Splitbark body from the Chaos Fanatic. Never applies to clog items, since obtaining one as a drop is what fills the slot.
+- **Unlock When Craftable** - a clog item unlocks once the clog items needed to craft it are unlocked, e.g. Onyx from Uncut onyx. On by default.
+- **Unlock All Clue Items** - all Treasure Trail rewards. Off by default.
+- **Unlock All Shop-Buyable Items** - clog items sold in shops, e.g. Uncut onyx for tokkul. Blanket: also covers reward shop gear like Graceful and Void, where buying *is* how you earn the slot. Off by default.
+- **Unlock All Drop-Obtainable Derived Items** - derived items that also drop directly, e.g. Splitbark body from the Chaos Fanatic. Never applies to clog items, since obtaining one as a drop is what fills the slot. Off by default.
+
+These replace the older **Unlock Rules** options, which had the opposite polarity. Your old settings are carried over the first time the new version starts.
 
 Manual unlocks and locks override all of these. A manually locked item stays locked along with anything depending on it, so locking Onyx also keeps Amulet of fury locked.
 
-#### Restricted item data
-The plugin includes a pre-generated JSON file (`clog_restrictions.json`) containing collection log items, derived items with their clog dependencies, and clog items craftable from other clog items.
+Exactly what is blocked, and why, is specified in [docs/BLOCKING_RULES.md](docs/BLOCKING_RULES.md).
 
-This data was generated from the OSRS Wiki using [osrs-clog-dependencies](https://github.com/mozjay/osrs-clog-dependencies), which was created specifically to aid this plugin. Newly added item restrictions should take around a week to be added after a new release.
+#### Restricted item data
+The plugin includes a pre-generated JSON file (`clog_restrictions.json`) containing collection log items, derived items with their clog dependencies, and clog items craftable from other clog items. It is built by the generator in [`generator/`](generator/).
+
+Collection log slots added to the game after that file was built are read from the game's own collection log on login and restricted right away. Items made from them follow with the next data update.
+
+#### Attribution
+Item, recipe, shop and drop data comes from the [Old School RuneScape Wiki](https://oldschool.runescape.wiki/), licensed under [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/).
 

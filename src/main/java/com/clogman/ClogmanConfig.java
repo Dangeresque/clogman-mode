@@ -11,21 +11,20 @@ public interface ClogmanConfig extends Config
 {
     @ConfigSection(
         name = "Restrictions",
-        description = "Configure what restrictions are enabled",
+        description = "Where locked items are restricted",
         position = 0
     )
     String restrictionsSection = "restrictions";
 
-    // The "(tick to restrict)" belongs in the name, not just the description:
-    // the description is hover-only, and "Unlock Rules" over a row of ticked
-    // boxes otherwise reads as "these are unlocked" - the opposite of what a
-    // ticked box does here.
+    // Every option here relaxes the rules when ticked, so none of them can
+    // be mistaken for a restriction like the ones in the section above.
     @ConfigSection(
-        name = "Unlock Rules (tick to restrict)",
-        description = "What counts as unlocked, rather than where restrictions apply",
-        position = 1
+        name = "Unlock Exceptions",
+        description = "Ways an item can count as unlocked without being in your collection log. Unticked is strict",
+        position = 1,
+        closedByDefault = true
     )
-    String unlockRulesSection = "unlockRules";
+    String unlockExceptionsSection = "unlockExceptions";
 
     @ConfigSection(
         name = "Notifications",
@@ -42,13 +41,11 @@ public interface ClogmanConfig extends Config
     String visualSection = "visual";
 
     // === RESTRICTIONS SECTION ===
-    // Where restrictions are enforced. What counts as locked in the first
-    // place is decided by the Unlock Rules section below.
 
     @ConfigItem(
         keyName = "restrictGrandExchange",
         name = "Restrict Grand Exchange",
-        description = "Prevent buying locked items from the Grand Exchange",
+        description = "Grey out locked items in Grand Exchange search results and block buying them. Default: On.",
         section = restrictionsSection,
         position = 0
     )
@@ -60,7 +57,7 @@ public interface ClogmanConfig extends Config
     @ConfigItem(
         keyName = "restrictItemUsage",
         name = "Restrict Item Usage",
-        description = "Prevent using/wearing/wielding locked items",
+        description = "Block wearing, eating, using and other actions that gain value from locked items. Default: On.",
         section = restrictionsSection,
         position = 1
     )
@@ -72,7 +69,7 @@ public interface ClogmanConfig extends Config
     @ConfigItem(
         keyName = "restrictBankWithdraw",
         name = "Restrict Bank Withdraw",
-        description = "Prevent withdrawing locked items from bank",
+        description = "Block withdrawing locked items from the bank. Default: On.",
         section = restrictionsSection,
         position = 2
     )
@@ -81,57 +78,56 @@ public interface ClogmanConfig extends Config
         return true;
     }
 
-    // === UNLOCK RULES SECTION ===
-    // These decide what counts as an unlock, and so what is locked at all.
-    // Ticked always means "restrict", so the polarity matches the section
-    // above even though the names drop the prefix.
+    // === UNLOCK EXCEPTIONS SECTION ===
+    // These replace the old restrict* unlock rules, which had the opposite
+    // polarity. UnlockExceptionsMigration carries old settings over.
 
     @ConfigItem(
-        keyName = "restrictClueItems",
-        name = "Clue Items",
-        description = "Restrict items from Treasure Trail rewards in the Collection Log",
-        section = unlockRulesSection,
+        keyName = "unlockCraftableClogItems",
+        name = "Unlock When Craftable",
+        description = "A collection log item unlocks once you have unlocked the collection log items needed to craft it, e.g. Onyx from Uncut onyx. Default: On.",
+        section = unlockExceptionsSection,
         position = 0
     )
-    default boolean restrictClueItems()
+    default boolean unlockCraftableClogItems()
     {
         return true;
     }
 
     @ConfigItem(
-        keyName = "restrictCraftableUnlocks",
-        name = "Craftable-From",
-        description = "Require collection log items to be unlocked directly, not via crafting, e.g. Onyx from Uncut onyx",
-        section = unlockRulesSection,
+        keyName = "unlockAllClueItems",
+        name = "Unlock All Clue Items",
+        description = "Unlock every Treasure Trail collection log item, and items made only from them. Default: Off.",
+        section = unlockExceptionsSection,
         position = 1
     )
-    default boolean restrictCraftableUnlocks()
+    default boolean unlockAllClueItems()
     {
         return false;
     }
 
     @ConfigItem(
-        keyName = "restrictShopBuyable",
-        name = "Shop-Buyable",
-        description = "Restrict collection log items sold in shops, e.g. Uncut onyx for tokkul",
-        section = unlockRulesSection,
+        keyName = "unlockAllShopBuyable",
+        name = "Unlock All Shop-Buyable Items",
+        description = "Unlock collection log items sold in a shop, e.g. Uncut onyx for Tokkul. Default: Off.",
+        section = unlockExceptionsSection,
         position = 2
     )
-    default boolean restrictShopBuyable()
+    default boolean unlockAllShopBuyable()
     {
-        return true;
+        return false;
     }
 
     @ConfigItem(
-        keyName = "restrictDropObtainable",
-        name = "Drop-Obtainable*",
-        description = "Restrict derived items with their own drop source, e.g. Splitbark body from Chaos Fanatic",
-        section = unlockRulesSection,
+        keyName = "unlockAllDropObtainable",
+        name = "Unlock All Drop-Obtainable Derived Items",
+        description = "Unlock derived items that also drop directly, e.g. Splitbark body from the Chaos Fanatic. Never applies to collection log items. Default: Off.",
+        section = unlockExceptionsSection,
         position = 3
     )
-    default boolean restrictDropObtainable()
+    default boolean unlockAllDropObtainable()
     {
-        return true;
+        return false;
     }
 
     // === NOTIFICATIONS SECTION ===

@@ -33,7 +33,8 @@ public class ClogmanOverlay extends WidgetItemOverlay
     {
         // Non-standard worlds (PvP Arena, Deadman, etc.) hand out temporary or
         // separate loadouts unrelated to the account's real unlocks - never dim there
-        if (plugin.isStandardWorld() && plugin.isItemLocked(itemId))
+        // isLockedInGame counts a noted or placeholder item as the item itself
+        if (plugin.isStandardWorld() && plugin.isLockedInGame(itemId))
         {
             Rectangle bounds = widgetItem.getCanvasBounds();
             if (bounds == null)

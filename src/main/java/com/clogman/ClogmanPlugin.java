@@ -3,7 +3,6 @@ package com.clogman;
 import com.google.gson.Gson;
 import com.google.gson.JsonParseException;
 import com.google.gson.annotations.SerializedName;
-import com.google.gson.reflect.TypeToken;
 import com.google.inject.Provides;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
@@ -43,7 +42,6 @@ import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.lang.reflect.Type;
 import java.util.*;
 
 @Slf4j
@@ -82,10 +80,13 @@ public class ClogmanPlugin extends Plugin
     // (the same search widget is reused elsewhere, e.g. sailing's mermaid riddle item search)
     private static final int GE_REGION_ID = 12598;
 
-    // Actions that should be restricted for locked items (O(1) lookup)
+    // Actions that gain value from an item, blocked for locked items. Actions that take resources
+    // back out of an item (empty, uncharge, dismantle, revert, detach) are never blocked, so a data
+    // update or a manual lock can't trap a player's materials inside one.
     private static final Set<String> RESTRICTED_ACTIONS = Set.of(
         "wear", "wield", "equip", "eat", "drink", "use",
-        "read", "open", "rub", "break", "activate", "commune"
+        "read", "open", "rub", "break", "activate", "commune",
+        "fill", "operate", "invigorate", "charge", "teleport", "attach"
     );
 
     @Inject
@@ -125,40 +126,44 @@ public class ClogmanPlugin extends Plugin
     @Inject
     private ClogmanUnlockPopupOverlay popupOverlay;
 
-    private ClogmanPanel panel;
+    // Set to null on shutdown while client thread tasks may still be queued, so read it once
+    private volatile ClogmanPanel panel;
     private NavigationButton navButton;
 
-    // Collection log items loaded from JSON (id -> ClogItem)
-    @Getter
-    private Map<Integer, ClogItem> collectionLogItems = new HashMap<>();
+    // Restriction data loaded from JSON, plus any collection log slots the game has that it
+    // doesn't. Replaced, never changed, so the side panel can read it off the client thread.
+    private volatile ClogIndex clogIndex = ClogIndex.EMPTY;
 
-    // Derived items loaded from JSON (name -> DerivedItem)
-    @Getter
-    private Map<String, DerivedItem> derivedItems = new HashMap<>();
+    // Whether the game's own collection log has been read since the data was loaded
+    private boolean liveLogRead = false;
+
+    // Saved unlocks of the current player. Only the IDs in the current data are in the sets
+    // below; the others are kept aside and saved again, so an older data file loses nothing.
+    private final SavedItems savedUnlocked = new SavedItems();
+    private final SavedItems savedManuallyAdded = new SavedItems();
+    private final SavedItems savedManuallyRemoved = new SavedItems();
 
     // Set of unlocked collection log item IDs for the current player
-    private Set<Integer> unlockedClogItems = new HashSet<>();
+    private final Set<Integer> unlockedClogItems = savedUnlocked.known;
 
     // Track manually added unlocks (user added via panel, not from clog scan)
     @Getter
-    private Set<Integer> manuallyAdded = new HashSet<>();
+    private final Set<Integer> manuallyAdded = savedManuallyAdded.known;
 
     // Track manually removed/locked items (user locked via panel despite being in clog)
     @Getter
-    private Set<Integer> manuallyRemoved = new HashSet<>();
+    private final Set<Integer> manuallyRemoved = savedManuallyRemoved.known;
 
-    // Cache of items that are currently available (unlocked or dependencies met)
-    @Getter
-    private Set<Integer> availableItems = new HashSet<>();
+    // Items that are currently available (unlocked or dependencies met). Replaced as a whole,
+    // never changed in place, as the overlay and side panel read it while it is recalculated.
+    private volatile Set<Integer> availableItems = Collections.emptySet();
 
-    // Name to ID mapping for quick lookups (clog items)
-    private Map<String, Integer> itemNameToId = new HashMap<>();
+    // Whether the current player's unlocks have been loaded. Equipped-item warnings wait for it, as
+    // everything looks locked until then
+    private boolean unlocksLoaded = false;
 
-    // Map any clog item ID (including variants) to its primary ID
-    private Map<Integer, Integer> clogIdToPrimaryId = new HashMap<>();
-
-    // Derived items by ID for quick lookups
-    private Map<Integer, DerivedItem> derivedItemsById = new HashMap<>();
+    // Locked items the player has been told they are wearing this session
+    private final EquippedWarnings equippedWarnings = new EquippedWarnings();
 
     // Track collection log interface state
     private boolean collectionLogOpen = false;
@@ -186,6 +191,7 @@ public class ClogmanPlugin extends Plugin
     @Override
     protected void startUp() throws Exception
     {
+        migrateUnlockExceptions();
         loadRestrictionData();
         overlayManager.add(overlay);
         overlayManager.add(popupOverlay);
@@ -207,9 +213,19 @@ public class ClogmanPlugin extends Plugin
 
         if (client.getGameState() == GameState.LOGGED_IN)
         {
-            loadUnlockedItems();
-            recalculateAvailableItems();
-            panel.refresh();
+            clientThread.invoke(() ->
+            {
+                // May run after the plugin has been turned off again
+                ClogmanPanel currentPanel = panel;
+                if (currentPanel != null)
+                {
+                    addLiveLogItems();
+                    loadUnlockedItems();
+                    recalculateAvailableItems();
+                    warnAboutEquippedItems();
+                    currentPanel.refresh();
+                }
+            });
         }
     }
 
@@ -220,10 +236,7 @@ public class ClogmanPlugin extends Plugin
         overlayManager.remove(popupOverlay);
         popupOverlay.clear();
         clientToolbar.removeNavigation(navButton);
-        unlockedClogItems.clear();
-        manuallyAdded.clear();
-        manuallyRemoved.clear();
-        availableItems.clear();
+        forgetPlayer();
         panel = null;
         navButton = null;
         chatIconOffset = -1;
@@ -233,6 +246,34 @@ public class ClogmanPlugin extends Plugin
     ClogmanConfig provideConfig(ConfigManager configManager)
     {
         return configManager.getConfig(ClogmanConfig.class);
+    }
+
+    private void migrateUnlockExceptions()
+    {
+        boolean migrated = UnlockExceptionsMigration.migrate(new UnlockExceptionsMigration.Store()
+        {
+            @Override
+            public String get(String key)
+            {
+                return configManager.getConfiguration(CONFIG_GROUP, key);
+            }
+
+            @Override
+            public void set(String key, String value)
+            {
+                configManager.setConfiguration(CONFIG_GROUP, key, value);
+            }
+
+            @Override
+            public void unset(String key)
+            {
+                configManager.unsetConfiguration(CONFIG_GROUP, key);
+            }
+        });
+        if (migrated)
+        {
+            log.info("Migrated the old unlock rules to Unlock Exceptions");
+        }
     }
 
     private void loadRestrictionData()
@@ -245,58 +286,11 @@ public class ClogmanPlugin extends Plugin
                 return;
             }
 
-            try (InputStreamReader reader = new InputStreamReader(is))
-            {
-                Type type = new TypeToken<RestrictionData>(){}.getType();
-                RestrictionData data = gson.fromJson(reader, type);
-
-                if (data != null)
-                {
-                    if (data.collectionLogItems != null)
-                    {
-                        collectionLogItems = data.collectionLogItems;
-                        // Build name to ID mapping and all-IDs to primary mapping
-                        int totalClogIdMappings = 0;
-                        for (Map.Entry<Integer, ClogItem> entry : collectionLogItems.entrySet())
-                        {
-                            Integer primaryId = entry.getKey();
-                            ClogItem clogItem = entry.getValue();
-
-                            itemNameToId.put(clogItem.name.toLowerCase(), primaryId);
-
-                            // Map all variant IDs to this primary ID
-                            for (Integer variantId : clogItem.getAllIds())
-                            {
-                                clogIdToPrimaryId.put(variantId, primaryId);
-                                totalClogIdMappings++;
-                            }
-                            // Also ensure primary ID is mapped
-                            if (!clogIdToPrimaryId.containsKey(primaryId))
-                            {
-                                clogIdToPrimaryId.put(primaryId, primaryId);
-                                totalClogIdMappings++;
-                            }
-                        }
-                        log.info("Loaded {} collection log items ({} ID mappings)", collectionLogItems.size(), totalClogIdMappings);
-                    }
-
-                    if (data.derivedItems != null)
-                    {
-                        derivedItems = data.derivedItems;
-                        // Build ID to derived item mapping (including all variant IDs)
-                        int totalIdMappings = 0;
-                        for (DerivedItem derived : derivedItems.values())
-                        {
-                            for (Integer id : derived.getAllItemIds())
-                            {
-                                derivedItemsById.put(id, derived);
-                                totalIdMappings++;
-                            }
-                        }
-                        log.info("Loaded {} derived items ({} ID mappings)", derivedItems.size(), totalIdMappings);
-                    }
-                }
-            }
+            RestrictionData data = RestrictionData.parse(gson, new InputStreamReader(is, StandardCharsets.UTF_8));
+            clogIndex = new ClogIndex(data.collectionLogItems, data.derivedItems);
+            liveLogRead = false;
+            log.info("Loaded restriction data revision {} ({}): {} collection log items, {} derived items",
+                data.revision, data.generated, data.collectionLogItems.size(), data.derivedItems.size());
         }
         catch (Exception e)
         {
@@ -364,10 +358,7 @@ public class ClogmanPlugin extends Plugin
         }
         else if (event.getGameState() == GameState.LOGIN_SCREEN)
         {
-            unlockedClogItems.clear();
-            manuallyAdded.clear();
-            manuallyRemoved.clear();
-            availableItems.clear();
+            forgetPlayer();
             popupOverlay.clear();
             loggingIn = false;
         }
@@ -383,16 +374,14 @@ public class ClogmanPlugin extends Plugin
 
         // Recalculate available items when any restriction setting that changes
         // what counts as unlocked is toggled
-        if (event.getKey().equals("restrictClueItems")
-            || event.getKey().equals("restrictCraftableUnlocks")
-            || event.getKey().equals("restrictShopBuyable")
-            || event.getKey().equals("restrictDropObtainable"))
+        if (UnlockExceptionsMigration.RENAMED_KEYS.containsValue(event.getKey()))
         {
-            recalculateAvailableItems();
-            if (panel != null)
+            // Config changes come from the Swing thread; the unlock sets belong to the client thread
+            clientThread.invoke(() ->
             {
-                panel.refresh();
-            }
+                recalculateAvailableItems();
+                refreshPanel();
+            });
         }
     }
 
@@ -465,8 +454,10 @@ public class ClogmanPlugin extends Plugin
             return false;
         }
 
+        addLiveLogItems();
         loadUnlockedItems();
         recalculateAvailableItems();
+        warnAboutEquippedItems();
 
         // Send reminder to open collection log if no items synced yet
         if (unlockedClogItems.isEmpty())
@@ -474,10 +465,7 @@ public class ClogmanPlugin extends Plugin
             sendReminderMessage();
         }
 
-        if (panel != null)
-        {
-            panel.refresh();
-        }
+        refreshPanel();
 
         return true; // Stop retrying
     }
@@ -497,11 +485,71 @@ public class ClogmanPlugin extends Plugin
             .build());
     }
 
+    /**
+     * Adds the collection log slots the game has that the data doesn't, such as those from an
+     * update that came out after it. Must be called on the client thread.
+     */
+    private void addLiveLogItems()
+    {
+        // Other worlds can have a different log
+        if (liveLogRead || !isStandardWorld())
+        {
+            return;
+        }
+
+        try
+        {
+            List<ClogIndex.LogSlot> slots = LiveLogReader.read(client);
+            liveLogRead = true;
+            ClogIndex index = clogIndex;
+            if (!index.agreesWith(slots))
+            {
+                log.warn("Ignoring the game's collection log, it has little in common with the data ({} slots)", slots.size());
+                return;
+            }
+            ClogIndex withSlots = index.withSlots(slots);
+            if (withSlots != index)
+            {
+                int added = withSlots.items.size() - index.items.size();
+                if (added > 0)
+                {
+                    log.info("Added {} collection log items missing from the data", added);
+                }
+                else
+                {
+                    log.info("Added IDs missing from the data to collection log items of the same name");
+                }
+                clogIndex = withSlots;
+            }
+        }
+        catch (RuntimeException e)
+        {
+            // The data works without it
+            log.warn("Could not read the game's collection log", e);
+        }
+    }
+
+    /**
+     * Forgets the current player's unlocks, on logout or shutdown.
+     */
+    private void forgetPlayer()
+    {
+        clearSavedItems();
+        availableItems = Collections.emptySet();
+        unlocksLoaded = false;
+        equippedWarnings.reset();
+    }
+
+    private void clearSavedItems()
+    {
+        savedUnlocked.clear();
+        savedManuallyAdded.clear();
+        savedManuallyRemoved.clear();
+    }
+
     private void loadUnlockedItems()
     {
-        unlockedClogItems.clear();
-        manuallyAdded.clear();
-        manuallyRemoved.clear();
+        clearSavedItems();
 
         String playerName = getPlayerConfigKey();
         if (playerName == null)
@@ -510,86 +558,22 @@ public class ClogmanPlugin extends Plugin
             return;
         }
 
-        // Load unlocked items
-        String unlockedKey = playerName + "." + UNLOCKED_ITEMS_KEY;
-        String savedUnlocked = configManager.getConfiguration(CONFIG_GROUP, unlockedKey);
-
-        if (savedUnlocked != null && !savedUnlocked.isEmpty())
-        {
-            try
-            {
-                Type type = new TypeToken<Set<Integer>>(){}.getType();
-                Set<Integer> loaded = gson.fromJson(savedUnlocked, type);
-                if (loaded != null)
-                {
-                    unlockedClogItems.addAll(loaded);
-                }
-            }
-            catch (Exception e)
-            {
-                log.error("Failed to load unlocked items", e);
-            }
-        }
-
-        // Load manually added items
-        String manualAddKey = playerName + "." + MANUALLY_ADDED_KEY;
-        String savedManualAdd = configManager.getConfiguration(CONFIG_GROUP, manualAddKey);
-
-        if (savedManualAdd != null && !savedManualAdd.isEmpty())
-        {
-            try
-            {
-                Type type = new TypeToken<Set<Integer>>(){}.getType();
-                Set<Integer> loaded = gson.fromJson(savedManualAdd, type);
-                if (loaded != null)
-                {
-                    manuallyAdded.addAll(loaded);
-                }
-            }
-            catch (Exception e)
-            {
-                log.error("Failed to load manually added items", e);
-            }
-        }
-
-        // Load manually removed items
-        String manualRemoveKey = playerName + "." + MANUALLY_REMOVED_KEY;
-        String savedManualRemove = configManager.getConfiguration(CONFIG_GROUP, manualRemoveKey);
-
-        if (savedManualRemove != null && !savedManualRemove.isEmpty())
-        {
-            try
-            {
-                Type type = new TypeToken<Set<Integer>>(){}.getType();
-                Set<Integer> loaded = gson.fromJson(savedManualRemove, type);
-                if (loaded != null)
-                {
-                    manuallyRemoved.addAll(loaded);
-                }
-            }
-            catch (Exception e)
-            {
-                log.error("Failed to load manually removed items", e);
-            }
-        }
-
-        // Drop anything that isn't a current primary clog ID (e.g. from an old data version, or
-        // a hand-edited/imported config) - collectionLogItems.get(itemId) is assumed non-null
-        // everywhere else once an ID is in these sets.
-        filterUnknownClogIds(unlockedClogItems, "unlocked");
-        filterUnknownClogIds(manuallyAdded, "manually added");
-        filterUnknownClogIds(manuallyRemoved, "manually removed");
+        Map<Integer, ClogItem> items = clogIndex.items;
+        SavedItemsStore store = savedItemsStore();
+        store.load(playerName + "." + UNLOCKED_ITEMS_KEY, savedUnlocked, items::containsKey);
+        store.load(playerName + "." + MANUALLY_ADDED_KEY, savedManuallyAdded, items::containsKey);
+        store.load(playerName + "." + MANUALLY_REMOVED_KEY, savedManuallyRemoved, items::containsKey);
+        unlocksLoaded = true;
 
         log.info("Loaded {} unlocked items ({} manual, {} locked) for player {}",
             unlockedClogItems.size(), manuallyAdded.size(), manuallyRemoved.size(), playerName);
     }
 
-    private void filterUnknownClogIds(Set<Integer> itemIds, String label)
+    private SavedItemsStore savedItemsStore()
     {
-        if (itemIds.removeIf(itemId -> !collectionLogItems.containsKey(itemId)))
-        {
-            log.warn("Dropped unknown item ID(s) from saved {} items - not a current primary clog ID", label);
-        }
+        return new SavedItemsStore(gson,
+            key -> configManager.getConfiguration(CONFIG_GROUP, key),
+            (key, text) -> configManager.setConfiguration(CONFIG_GROUP, key, text));
     }
 
     private void saveUnlockedItems()
@@ -601,23 +585,22 @@ public class ClogmanPlugin extends Plugin
             return;
         }
 
-        // Save unlocked items
-        String unlockedKey = playerName + "." + UNLOCKED_ITEMS_KEY;
-        String unlockedJson = gson.toJson(unlockedClogItems);
-        configManager.setConfiguration(CONFIG_GROUP, unlockedKey, unlockedJson);
-
-        // Save manually added items
-        String manualAddKey = playerName + "." + MANUALLY_ADDED_KEY;
-        String manualAddJson = gson.toJson(manuallyAdded);
-        configManager.setConfiguration(CONFIG_GROUP, manualAddKey, manualAddJson);
-
-        // Save manually removed items
-        String manualRemoveKey = playerName + "." + MANUALLY_REMOVED_KEY;
-        String manualRemoveJson = gson.toJson(manuallyRemoved);
-        configManager.setConfiguration(CONFIG_GROUP, manualRemoveKey, manualRemoveJson);
+        SavedItemsStore store = savedItemsStore();
+        store.save(playerName + "." + UNLOCKED_ITEMS_KEY, savedUnlocked);
+        store.save(playerName + "." + MANUALLY_ADDED_KEY, savedManuallyAdded);
+        store.save(playerName + "." + MANUALLY_REMOVED_KEY, savedManuallyRemoved);
 
         log.debug("Saved {} unlocked items ({} manual, {} locked) for {}",
             unlockedClogItems.size(), manuallyAdded.size(), manuallyRemoved.size(), playerName);
+    }
+
+    private void refreshPanel()
+    {
+        ClogmanPanel currentPanel = panel;
+        if (currentPanel != null)
+        {
+            currentPanel.refresh();
+        }
     }
 
     private String getPlayerConfigKey()
@@ -658,22 +641,22 @@ public class ClogmanPlugin extends Plugin
         }
 
         // Not a clog item we know about
-        ClogItem clogItem = collectionLogItems.get(clogItemId);
+        ClogItem clogItem = clogIndex.items.get(clogItemId);
         if (clogItem == null)
         {
             return false;
         }
 
-        // If clue restrictions are disabled, all clue items are effectively unlocked
-        if (!config.restrictClueItems() && isClueItem(clogItem))
+        // Unlock All Clue Items exception
+        if (config.unlockAllClueItems() && isClueItem(clogItem))
         {
             return true;
         }
 
-        // If shop restrictions are disabled, anything a shop sells is effectively
-        // unlocked - buying it generally doesn't credit the collection log, so the
-        // player can legitimately own one without the unlock
-        if (!config.restrictShopBuyable() && clogItem.isShopBuyable())
+        // Unlock All Shop-Buyable Items exception - buying it generally doesn't
+        // credit the collection log, so the player can legitimately own one
+        // without the unlock
+        if (config.unlockAllShopBuyable() && clogItem.isShopBuyable())
         {
             return true;
         }
@@ -685,8 +668,8 @@ public class ClogmanPlugin extends Plugin
         }
         visited.add(clogItemId);
 
-        // Check if any crafting recipe is satisfiable (unless craftable-from unlocks are restricted)
-        if (!config.restrictCraftableUnlocks())
+        // Unlock When Craftable exception: check if any crafting recipe is satisfiable
+        if (config.unlockCraftableClogItems())
         {
             List<List<Integer>> recipes = clogItem.getCraftableFrom();
             for (List<Integer> recipe : recipes)
@@ -718,7 +701,7 @@ public class ClogmanPlugin extends Plugin
      */
     public List<List<Integer>> getEffectiveDependencies(DerivedItem derived)
     {
-        return derived.getEffectiveDependencies(!config.restrictDropObtainable());
+        return derived.getEffectiveDependencies(config.unlockAllDropObtainable());
     }
 
     /**
@@ -726,64 +709,57 @@ public class ClogmanPlugin extends Plugin
      */
     public void recalculateAvailableItems()
     {
-        availableItems.clear();
+        ClogIndex index = clogIndex;
+        Set<Integer> available = new HashSet<>();
 
         // Add clog items that are effectively unlocked (actual OR craftable from actual)
         // This allows using e.g. Onyx if you have Uncut onyx
-        for (Map.Entry<Integer, ClogItem> entry : collectionLogItems.entrySet())
+        for (Map.Entry<Integer, ClogItem> entry : index.items.entrySet())
         {
-            Integer primaryId = entry.getKey();
-            ClogItem clogItem = entry.getValue();
-
-            if (isEffectivelyUnlocked(primaryId))
+            if (isEffectivelyUnlocked(entry.getKey()))
             {
                 // Add all variant IDs for this clog item
-                availableItems.addAll(clogItem.getAllIds());
-                availableItems.add(primaryId);
+                available.addAll(entry.getValue().getAllIds());
+                available.add(entry.getKey());
             }
         }
 
-        // Check derived items - available if any dependency set has all deps unlocked (OR of AND)
-        for (Map.Entry<String, DerivedItem> entry : derivedItems.entrySet())
+        // Check derived items - available if any dependency set has all deps unlocked (OR of AND).
+        // Only the IDs the derived item owns: a collection log item's own ID follows its own unlock.
+        for (DerivedItem derived : index.derivedItems)
         {
-            DerivedItem derived = entry.getValue();
-            List<List<Integer>> depSets = getEffectiveDependencies(derived);
-            if (depSets.isEmpty())
+            if (isDerivedAvailable(derived))
             {
-                // No dependencies under the current setting - unrestricted
-                availableItems.addAll(derived.getAllItemIds());
-            }
-            else
-            {
-                boolean anySetSatisfied = false;
-                for (List<Integer> depSet : depSets)
+                for (Integer id : derived.getAllItemIds())
                 {
-                    boolean allDepsUnlocked = true;
-                    for (int depId : depSet)
+                    if (index.owns(derived, id))
                     {
-                        if (!isEffectivelyUnlocked(depId))
-                        {
-                            allDepsUnlocked = false;
-                            break;
-                        }
+                        available.add(id);
                     }
-
-                    if (allDepsUnlocked)
-                    {
-                        anySetSatisfied = true;
-                        break;
-                    }
-                }
-
-                if (anySetSatisfied)
-                {
-                    // Add all variant IDs (e.g., different imbue sources)
-                    availableItems.addAll(derived.getAllItemIds());
                 }
             }
         }
 
-        log.debug("Recalculated available items: {} total", availableItems.size());
+        availableItems = Collections.unmodifiableSet(available);
+        log.debug("Recalculated available items: {} total", available.size());
+    }
+
+    private boolean isDerivedAvailable(DerivedItem derived)
+    {
+        List<List<Integer>> depSets = getEffectiveDependencies(derived);
+        // No dependencies under the current setting - unrestricted
+        if (depSets.isEmpty())
+        {
+            return true;
+        }
+        for (List<Integer> depSet : depSets)
+        {
+            if (depSet.stream().allMatch(this::isEffectivelyUnlocked))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -803,12 +779,12 @@ public class ClogmanPlugin extends Plugin
         List<String> unlockedNames = new ArrayList<>();
         for (int itemId : itemIds)
         {
-            if (!collectionLogItems.containsKey(itemId) || !unlockedClogItems.add(itemId))
+            ClogItem item = clogIndex.items.get(itemId);
+            if (item == null || !unlockedClogItems.add(itemId))
             {
                 continue;
             }
 
-            ClogItem item = collectionLogItems.get(itemId);
             log.info("Unlocked collection log item: {} (ID: {})", item.name, itemId);
             unlockedNames.add(item.name);
 
@@ -825,8 +801,8 @@ public class ClogmanPlugin extends Plugin
             return;
         }
 
-        // Capture items available before recalculation
-        Set<Integer> previouslyAvailable = new HashSet<>(availableItems);
+        // Capture items available before recalculation (never changed, only replaced)
+        Set<Integer> previouslyAvailable = availableItems;
 
         saveUnlockedItems();
         recalculateAvailableItems();
@@ -853,10 +829,7 @@ public class ClogmanPlugin extends Plugin
             clientThread.invoke(() -> popupOverlay.enqueue(firstName, extraUnlocks, expectNativePopup));
         }
 
-        if (panel != null)
-        {
-            panel.refresh();
-        }
+        refreshPanel();
     }
 
     /**
@@ -867,8 +840,9 @@ public class ClogmanPlugin extends Plugin
     private List<String> findNewlyAvailable(Set<Integer> previouslyAvailable, Collection<Integer> unlockedItemIds)
     {
         List<String> names = new ArrayList<>();
+        ClogIndex index = clogIndex;
 
-        for (Map.Entry<Integer, ClogItem> entry : collectionLogItems.entrySet())
+        for (Map.Entry<Integer, ClogItem> entry : index.items.entrySet())
         {
             if (!unlockedItemIds.contains(entry.getKey()) && isNewlyAvailable(entry.getKey(), previouslyAvailable))
             {
@@ -876,12 +850,18 @@ public class ClogmanPlugin extends Plugin
             }
         }
 
-        for (DerivedItem derived : derivedItems.values())
+        for (DerivedItem derived : index.derivedItems)
         {
-            List<Integer> itemIds = derived.getAllItemIds();
-            if (!itemIds.isEmpty() && isNewlyAvailable(itemIds.get(0), previouslyAvailable))
+            for (Integer id : derived.getAllItemIds())
             {
-                names.add(capitalize(derived.name));
+                if (index.owns(derived, id))
+                {
+                    if (isNewlyAvailable(id, previouslyAvailable))
+                    {
+                        names.add(capitalize(derived.name));
+                    }
+                    break;
+                }
             }
         }
 
@@ -941,10 +921,7 @@ public class ClogmanPlugin extends Plugin
             saveUnlockedItems();
             recalculateAvailableItems();
 
-            if (panel != null)
-            {
-                panel.refresh();
-            }
+            refreshPanel();
         }
     }
 
@@ -959,7 +936,7 @@ public class ClogmanPlugin extends Plugin
             return false;
         }
 
-        ClogItem item = collectionLogItems.get(itemId);
+        ClogItem item = clogIndex.items.get(itemId);
         log.info("Locked item: {} (ID: {})", item != null ? item.name : "Unknown", itemId);
 
         // Check if this was a manual unlock (not from clog)
@@ -980,17 +957,12 @@ public class ClogmanPlugin extends Plugin
     public void resetAllUnlocks()
     {
         int count = unlockedClogItems.size();
-        unlockedClogItems.clear();
-        manuallyAdded.clear();
-        manuallyRemoved.clear();
+        clearSavedItems();
         saveUnlockedItems();
         recalculateAvailableItems();
         log.info("Reset all unlocks. Cleared {} items.", count);
 
-        if (panel != null)
-        {
-            panel.refresh();
-        }
+        refreshPanel();
     }
 
     /**
@@ -1002,14 +974,14 @@ public class ClogmanPlugin extends Plugin
         int removedCount = manuallyRemoved.size();
 
         // Re-add manually locked items (they're back in the unlocked list)
-        unlockedClogItems.addAll(manuallyRemoved);
+        savedUnlocked.addAll(savedManuallyRemoved);
 
         // Remove manual additions (they weren't real)
-        unlockedClogItems.removeAll(manuallyAdded);
+        savedUnlocked.removeAll(savedManuallyAdded);
 
         // Clear manual tracking
-        manuallyAdded.clear();
-        manuallyRemoved.clear();
+        savedManuallyAdded.clear();
+        savedManuallyRemoved.clear();
 
         saveUnlockedItems();
         recalculateAvailableItems();
@@ -1017,10 +989,7 @@ public class ClogmanPlugin extends Plugin
         log.info("Reset manual changes. Re-added {} locked items, removed {} manual additions.",
             removedCount, addedCount);
 
-        if (panel != null)
-        {
-            panel.refresh();
-        }
+        refreshPanel();
     }
 
     // === EXPORT / IMPORT ===
@@ -1031,21 +1000,22 @@ public class ClogmanPlugin extends Plugin
      */
     public void writeExport(File file) throws IOException
     {
-        Set<Integer> real = new HashSet<>(unlockedClogItems);
-        real.removeAll(manuallyAdded);
+        // Including saved IDs the current data doesn't know, so they aren't lost either
+        Set<Integer> real = savedUnlocked.all();
+        real.removeAll(savedManuallyAdded.all());
 
         Export export = new Export();
         export.formatVersion = Export.FORMAT_VERSION;
         export.unlocks = names(real);
-        export.manualUnlocks = names(manuallyAdded);
-        export.manualLocks = names(manuallyRemoved);
+        export.manualUnlocks = names(savedManuallyAdded.all());
+        export.manualLocks = names(savedManuallyRemoved.all());
 
         try (Writer writer = Files.newBufferedWriter(file.toPath(), StandardCharsets.UTF_8))
         {
             gson.newBuilder().setPrettyPrinting().create().toJson(export, writer);
         }
         log.info("Exported {} unlocks, {} manual unlocks and {} locks to {}",
-            real.size(), manuallyAdded.size(), manuallyRemoved.size(), file);
+            real.size(), export.manualUnlocks.size(), export.manualLocks.size(), file);
     }
 
     private Map<Integer, String> names(Collection<Integer> itemIds)
@@ -1053,7 +1023,7 @@ public class ClogmanPlugin extends Plugin
         Map<Integer, String> names = new HashMap<>();
         for (Integer itemId : itemIds)
         {
-            ClogItem item = collectionLogItems.get(itemId);
+            ClogItem item = clogIndex.items.get(itemId);
             names.put(itemId, item != null ? item.name : "Unknown");
         }
 
@@ -1110,7 +1080,7 @@ public class ClogmanPlugin extends Plugin
         ImportSummary summary = new ImportSummary();
         for (Integer id : export.manualLocks.keySet())
         {
-            Integer itemId = clogIdToPrimaryId.get(id);
+            Integer itemId = clogIndex.findById(id);
             if (itemId == null)
             {
                 summary.unknown++;
@@ -1129,7 +1099,7 @@ public class ClogmanPlugin extends Plugin
     {
         for (Integer id : ids)
         {
-            Integer itemId = clogIdToPrimaryId.get(id);
+            Integer itemId = clogIndex.findById(id);
             if (itemId == null)
             {
                 summary.unknown++;
@@ -1180,10 +1150,7 @@ public class ClogmanPlugin extends Plugin
             saveUnlockedItems();
             recalculateAvailableItems();
 
-            if (panel != null)
-            {
-                panel.refresh();
-            }
+            refreshPanel();
         }
     }
 
@@ -1209,17 +1176,24 @@ public class ClogmanPlugin extends Plugin
      */
     public boolean isItemAvailable(int itemId)
     {
-        // Items not in our data are always available
-        // Check if it's a clog item (primary or variant) or a derived item
-        boolean isClogItem = clogIdToPrimaryId.containsKey(itemId);
-        boolean isDerivedItem = derivedItemsById.containsKey(itemId);
-
-        if (!isClogItem && !isDerivedItem)
+        // Items not in our data are always available. Called from the Swing thread too, so this
+        // must not canonicalize: callers on the client thread use isLockedInGame instead.
+        ClogIndex index = clogIndex;
+        if (index.findById(itemId) == null && index.findDerived(itemId) == null)
         {
             return true;
         }
 
         return availableItems.contains(itemId);
+    }
+
+    /**
+     * Whether an item as the game shows it is locked: a noted, placeholder or worn item counts as
+     * the item itself. Must be called on the client thread.
+     */
+    boolean isLockedInGame(int itemId)
+    {
+        return itemId > 0 && isItemLocked(itemManager.canonicalize(itemId));
     }
 
     /**
@@ -1262,7 +1236,7 @@ public class ClogmanPlugin extends Plugin
         MenuEntry entry = event.getMenuEntry();
         int itemId = getItemIdFromMenuEntry(entry);
 
-        if (itemId > 0 && isItemLocked(itemId))
+        if (isLockedInGame(itemId))
         {
             String option = Text.removeTags(entry.getOption()).toLowerCase();
             if (isRestrictedAction(option))
@@ -1284,6 +1258,23 @@ public class ClogmanPlugin extends Plugin
             return;
         }
 
+        // Block buying locked items from Grand Exchange search results. The rows stay visible
+        // (greyed out), so the click has to be caught here.
+        if (config.restrictGrandExchange() && event.getParam1() == ComponentID.CHATBOX_GE_SEARCH_RESULTS
+            && isAtGrandExchange())
+        {
+            Widget results = client.getWidget(ComponentID.CHATBOX_GE_SEARCH_RESULTS);
+            int itemId = results != null
+                ? GrandExchangeResults.itemId(results.getDynamicChildren(), GrandExchangeResults.groupStart(event.getParam0()))
+                : -1;
+            if (isLockedInGame(itemId))
+            {
+                event.consume();
+                sendLockedMessage("buy", itemManager.canonicalize(itemId));
+                return;
+            }
+        }
+
         // Block usage of locked items
         if (config.restrictItemUsage())
         {
@@ -1291,10 +1282,10 @@ public class ClogmanPlugin extends Plugin
             if (isRestrictedAction(option))
             {
                 int itemId = event.getItemId();
-                if (itemId > 0 && isItemLocked(itemId))
+                if (isLockedInGame(itemId))
                 {
                     event.consume();
-                    sendLockedMessage("use", itemId);
+                    sendLockedMessage("use", itemManager.canonicalize(itemId));
                     return;
                 }
             }
@@ -1307,13 +1298,75 @@ public class ClogmanPlugin extends Plugin
             if (option.startsWith("withdraw"))
             {
                 int itemId = event.getItemId();
-                if (itemId > 0 && isItemLocked(itemId))
+                if (isLockedInGame(itemId))
                 {
                     event.consume();
-                    sendLockedMessage("withdraw", itemId);
+                    sendLockedMessage("withdraw", itemManager.canonicalize(itemId));
                 }
             }
         }
+    }
+
+    // === EQUIPPED ITEM WARNING ===
+
+    @Subscribe
+    public void onItemContainerChanged(ItemContainerChanged event)
+    {
+        if (event.getContainerId() == InventoryID.EQUIPMENT.getId())
+        {
+            warnAboutEquippedItems();
+        }
+    }
+
+    /**
+     * Nothing can be unequipped for the player, so tell them once per item per session when they
+     * are wearing a locked item. Must be called on the client thread.
+     */
+    private void warnAboutEquippedItems()
+    {
+        if (!unlocksLoaded || !config.restrictItemUsage() || !isStandardWorld())
+        {
+            return;
+        }
+
+        ItemContainer equipment = client.getItemContainer(InventoryID.EQUIPMENT);
+        if (equipment == null)
+        {
+            return;
+        }
+
+        List<Integer> itemIds = new ArrayList<>();
+        for (Item item : equipment.getItems())
+        {
+            if (item.getId() > 0)
+            {
+                itemIds.add(itemManager.canonicalize(item.getId()));
+            }
+        }
+        for (int itemId : equippedWarnings.toWarnAbout(itemIds, this::isItemLocked))
+        {
+            sendEquippedLockedMessage(itemId);
+        }
+    }
+
+    private void sendEquippedLockedMessage(int itemId)
+    {
+        ItemComposition itemComp = itemManager.getItemComposition(itemId);
+        String message = new ChatMessageBuilder()
+            .append(ChatColorType.HIGHLIGHT)
+            .append("Clogman: ")
+            .append(ChatColorType.NORMAL)
+            .append("You are wearing ")
+            .append(ChatColorType.HIGHLIGHT)
+            .append(itemComp != null ? itemComp.getName() : "a locked item")
+            .append(ChatColorType.NORMAL)
+            .append(", which is locked!")
+            .build();
+
+        chatMessageManager.queue(QueuedMessage.builder()
+            .type(ChatMessageType.CONSOLE)
+            .runeLiteFormattedMessage(message)
+            .build());
     }
 
     private int getItemIdFromMenuEntry(MenuEntry entry)
@@ -1341,7 +1394,7 @@ public class ClogmanPlugin extends Plugin
         return -1;
     }
 
-    private boolean isRestrictedAction(String option)
+    static boolean isRestrictedAction(String option)
     {
         return RESTRICTED_ACTIONS.contains(option);
     }
@@ -1361,7 +1414,7 @@ public class ClogmanPlugin extends Plugin
 
     private void filterGrandExchangeResults()
     {
-        if (client.getLocalPlayer().getWorldLocation().getRegionID() != GE_REGION_ID)
+        if (!isAtGrandExchange())
         {
             return;
         }
@@ -1372,33 +1425,18 @@ public class ClogmanPlugin extends Plugin
             return;
         }
 
-        Widget[] children = grandExchangeSearchResults.getDynamicChildren();
-        if (children == null)
-        {
-            return;
-        }
+        // Locked rows stay in the results, greyed out; onMenuOptionClicked blocks clicking them
+        GrandExchangeResults.greyOutLocked(grandExchangeSearchResults.getDynamicChildren(), this::isLockedInGame);
+    }
 
-        // GE search results come in groups of 3: background, item sprite, item name
-        for (int i = 0; i < children.length; i += 3)
-        {
-            if (i + 2 >= children.length)
-            {
-                break;
-            }
-
-            Widget itemWidget = children[i + 2];
-            if (itemWidget != null)
-            {
-                int itemId = itemWidget.getItemId();
-                if (itemId > 0 && isItemLocked(itemId))
-                {
-                    // Hide locked items from search results
-                    children[i].setHidden(true);     // Background
-                    children[i + 1].setHidden(true); // Item sprite
-                    children[i + 2].setHidden(true); // Item name
-                }
-            }
-        }
+    /**
+     * The same search widget is reused elsewhere (e.g. sailing's mermaid riddle item search), so
+     * only the Grand Exchange itself is restricted.
+     */
+    private boolean isAtGrandExchange()
+    {
+        Player player = client.getLocalPlayer();
+        return player != null && player.getWorldLocation().getRegionID() == GE_REGION_ID;
     }
 
     private void sendLockedMessage(String action, int itemId)
@@ -1447,21 +1485,22 @@ public class ClogmanPlugin extends Plugin
      */
     private String describeAlternatives(int itemId)
     {
-        Integer primaryClogId = clogIdToPrimaryId.get(itemId);
+        ClogIndex index = clogIndex;
+        Integer primaryClogId = index.findById(itemId);
         if (primaryClogId != null)
         {
-            if (config.restrictCraftableUnlocks())
+            if (!config.unlockCraftableClogItems())
             {
                 return "";
             }
 
             List<String> recipes = new ArrayList<>();
-            for (List<Integer> recipe : collectionLogItems.get(primaryClogId).getCraftableFrom())
+            for (List<Integer> recipe : index.items.get(primaryClogId).getCraftableFrom())
             {
                 List<String> ingredients = new ArrayList<>();
                 for (int id : recipe)
                 {
-                    ClogItem ingredient = collectionLogItems.get(id);
+                    ClogItem ingredient = index.items.get(id);
                     ingredients.add(ingredient != null ? ingredient.name : String.valueOf(id));
                 }
                 recipes.add(String.join(" + ", ingredients));
@@ -1469,7 +1508,7 @@ public class ClogmanPlugin extends Plugin
             return recipes.isEmpty() ? "" : " (or craft from " + String.join(" / ", recipes) + ")";
         }
 
-        DerivedItem derived = derivedItemsById.get(itemId);
+        DerivedItem derived = index.findDerived(itemId);
         int options = derived != null ? getEffectiveDependencies(derived).size() : 0;
         return options > 1 ? " (1 of " + options + " options)" : "";
     }
@@ -1498,11 +1537,12 @@ public class ClogmanPlugin extends Plugin
     {
         List<String> required = new ArrayList<>();
 
-        // Check if it's a clog item itself
-        Integer primaryClogId = clogIdToPrimaryId.get(itemId);
+        // Check if it's a clog item itself - that beats any derived item with the same ID
+        ClogIndex index = clogIndex;
+        Integer primaryClogId = index.findById(itemId);
         if (primaryClogId != null)
         {
-            ClogItem clogItem = collectionLogItems.get(primaryClogId);
+            ClogItem clogItem = index.items.get(primaryClogId);
             if (clogItem != null && !isEffectivelyUnlocked(primaryClogId))
             {
                 required.add(clogItem.name);
@@ -1511,7 +1551,7 @@ public class ClogmanPlugin extends Plugin
         }
 
         // Check if it's a derived item
-        DerivedItem derived = derivedItemsById.get(itemId);
+        DerivedItem derived = index.findDerived(itemId);
         if (derived != null)
         {
             List<List<Integer>> depSets = getEffectiveDependencies(derived);
@@ -1526,7 +1566,7 @@ public class ClogmanPlugin extends Plugin
                     {
                         if (!isEffectivelyUnlocked(depId))
                         {
-                            ClogItem clogItem = collectionLogItems.get(depId);
+                            ClogItem clogItem = index.items.get(depId);
                             if (clogItem != null)
                             {
                                 missing.add(clogItem.name);
@@ -1691,7 +1731,7 @@ public class ClogmanPlugin extends Plugin
                 String itemName = Text.removeTags(message.substring(startIdx)).trim();
 
                 // Find and unlock the item
-                Integer itemId = itemNameToId.get(itemName.toLowerCase());
+                Integer itemId = clogIndex.findByName(itemName);
                 if (itemId != null)
                 {
                     unlockItem(itemId, false);
@@ -1768,7 +1808,7 @@ public class ClogmanPlugin extends Plugin
         List<Integer> unmapped = new ArrayList<>();
         for (Integer reportedId : reported)
         {
-            Integer itemId = clogIdToPrimaryId.get(reportedId);
+            Integer itemId = clogIndex.findById(reportedId);
             if (itemId != null)
             {
                 obtained.add(itemId);
@@ -1854,10 +1894,7 @@ public class ClogmanPlugin extends Plugin
             sendSyncMessage(newUnlocks.size());
         }
 
-        if (panel != null)
-        {
-            panel.refresh();
-        }
+        refreshPanel();
     }
 
     /**
@@ -1866,7 +1903,7 @@ public class ClogmanPlugin extends Plugin
      */
     private ClogItem requireClogItem(int itemId)
     {
-        ClogItem item = collectionLogItems.get(itemId);
+        ClogItem item = clogIndex.items.get(itemId);
         if (item == null)
         {
             log.warn("Collection log sync: item ID {} has no clog_restrictions.json entry", itemId);
@@ -1946,15 +1983,68 @@ public class ClogmanPlugin extends Plugin
      */
     public int getTotalClogItems()
     {
-        return collectionLogItems.size();
+        return clogIndex.items.size();
+    }
+
+    /**
+     * The collection log items by primary ID. Never changes; replaced when slots are added.
+     */
+    public Map<Integer, ClogItem> getCollectionLogItems()
+    {
+        return clogIndex.items;
+    }
+
+    /**
+     * The derived items. Never changes; replaced along with the collection log items.
+     */
+    public List<DerivedItem> getDerivedItems()
+    {
+        return clogIndex.derivedItems;
+    }
+
+    /**
+     * Whether a collection log item has this ID, so any derived item listing it doesn't count.
+     */
+    public boolean isClogItemId(int itemId)
+    {
+        return clogIndex.findById(itemId) != null;
     }
 
     // === DATA CLASSES ===
 
+    /**
+     * The contents of clog_restrictions.json, as described in docs/BLOCKING_RULES.md.
+     */
     public static class RestrictionData
     {
+        public static final int SCHEMA_VERSION = 2;
+
+        public int schemaVersion;
+        public int revision;  // 0 for the bootstrap copy, then assigned by the data branch publisher
+        public String generated;
         public Map<Integer, ClogItem> collectionLogItems;
-        public Map<String, DerivedItem> derivedItems;
+        public List<DerivedItem> derivedItems;
+
+        /**
+         * Reads the data, rejecting anything not in this schema version.
+         */
+        static RestrictionData parse(Gson gson, Reader reader)
+        {
+            RestrictionData data = gson.fromJson(reader, RestrictionData.class);
+            if (data == null)
+            {
+                throw new JsonParseException("No restriction data");
+            }
+            if (data.schemaVersion != SCHEMA_VERSION)
+            {
+                throw new JsonParseException("Unsupported restriction data schema version " + data.schemaVersion);
+            }
+            if (data.collectionLogItems == null || data.derivedItems == null)
+            {
+                throw new JsonParseException("Restriction data is missing collectionLogItems or derivedItems");
+            }
+            return data;
+        }
     }
 
     /**
