@@ -9,9 +9,18 @@ from pathlib import Path
 
 import fixtures  # noqa: F401  (puts the generator on sys.path)
 
-from clog_dependency_builder import CACHE_DIR, KNOWN_SELF_ID_CLOG_SLOTS, Sources, build_output, validate_output
+from clog_dependency_builder import CACHE_DIR, KNOWN_SELF_ID_CLOG_SLOTS, Model, Sources, build_output, validate_output
 
 GENERATOR = Path(__file__).resolve().parent.parent
+
+# The plugin's PohFixture table: each house fixture is locked by the item that builds it
+POH_FIXTURE_ITEMS = {
+    "text:ornate rejuvenation pool": 12905,  # Anti-venom(4)
+    "text:occult altar": 26945,  # Pharaoh's sceptre (uncharged)
+    "text:ancient altar": 26945,
+    "text:obelisk (construction)": 21804,  # Ancient crystal
+    "text:mounted xeric's talisman": 13392,  # Xeric's talisman (inert)
+}
 
 SOURCE_FILES = ("collection_log", "recipes", "items", "shop_lines", "drop_lines", "ge_items", "item_options")
 
@@ -24,6 +33,8 @@ class TestLiveData(unittest.TestCase):
         sources = Sources(**data)
         manual = json.loads((GENERATOR / "manual_recipe_additions.json").read_text())
         cls.output = build_output(sources, manual, 0, "2026-01-01T00:00:00Z")
+        cls.model = Model(sources, manual)
+        cls.model.link()
         cls.clog = cls.output["collectionLogItems"]
         cls.derived = {i: e for e in cls.output["derivedItems"] for i in e["item_ids"]}
 
@@ -82,6 +93,19 @@ class TestLiveData(unittest.TestCase):
         self.assertEqual(self.deps(25404), [[3470, 25476]])  # Bloodbark body
         self.assertEqual(self.derived[25404]["clog_dependencies_drop_free"], [[25476]])
         self.assertEqual(self.deps(30856), [[30765]])  # Malformed infernal blend
+
+    def test_poh_fixtures_need_what_their_items_need(self):
+        strict, drop_free = self.model.strict(), self.model.drop_free()
+        for key, item_id in POH_FIXTURE_ITEMS.items():
+            self.assertIn(key, self.model.facilities, key)
+            if str(item_id) in self.clog:
+                expected = expected_free = [[item_id]]
+            else:
+                entry = self.derived[item_id]
+                expected = entry["clog_dependencies"]
+                expected_free = entry.get("clog_dependencies_drop_free", expected)
+            self.assertEqual(set(strict.deps(key)), {frozenset(s) for s in expected}, key)
+            self.assertEqual(set(drop_free.deps(key)), {frozenset(s) for s in expected_free}, key)
 
 
 if __name__ == "__main__":

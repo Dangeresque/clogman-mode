@@ -97,6 +97,18 @@ public interface ClogmanConfig extends Config
         return true;
     }
 
+    @ConfigItem(
+        keyName = "restrictPohFixtures",
+        name = "Restrict POH Fixtures",
+        description = "Grey out and block using house fixtures built from locked items, such as the ornate rejuvenation pool, occult and ancient altars, obelisk and mounted Xeric's talisman, in any player's house. Default: On.",
+        section = restrictionsSection,
+        position = 4
+    )
+    default boolean restrictPohFixtures()
+    {
+        return true;
+    }
+
     // === UNLOCK EXCEPTIONS SECTION ===
     // These replace the old restrict* unlock rules, which had the opposite
     // polarity. UnlockExceptionsMigration carries old settings over.

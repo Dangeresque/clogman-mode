@@ -55,6 +55,7 @@ public class ClogmanConfigTest
         assertTrue(items.get("restrictItemUsage").description().endsWith("Default: On."));
         assertTrue(items.get("restrictBankWithdraw").description().endsWith("Default: On."));
         assertTrue(items.get("restrictPrayers").description().endsWith("Default: On."));
+        assertTrue(items.get("restrictPohFixtures").description().endsWith("Default: On."));
         assertTrue(items.get("unlockCraftableClogItems").description().endsWith("Default: On."));
         assertTrue(items.get("unlockAllClueItems").description().endsWith("Default: Off."));
         assertTrue(items.get("unlockAllShopBuyable").description().endsWith("Default: Off."));
@@ -69,6 +70,18 @@ public class ClogmanConfigTest
         Field field = ClogmanConfig.class.getField("dataUpdatesSection");
         assertEquals("Data Updates", field.getAnnotation(ConfigSection.class).name());
         assertEquals(2, field.getAnnotation(ConfigSection.class).position());
+    }
+
+    @Test
+    public void restrictPohFixturesIsTheFifthRestriction()
+    {
+        ConfigItem item = items().get("restrictPohFixtures");
+        assertEquals("Restrict POH Fixtures", item.name());
+        assertEquals(ClogmanConfig.restrictionsSection, item.section());
+        assertEquals(4, item.position());
+        assertTrue(new ClogmanConfig()
+        {
+        }.restrictPohFixtures());
     }
 
     @Test

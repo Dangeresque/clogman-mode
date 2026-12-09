@@ -44,6 +44,7 @@ import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @PluginDescriptor(
@@ -136,6 +137,9 @@ public class ClogmanPlugin extends Plugin
     @Inject
     private PrayerOverlay prayerOverlay;
 
+    @Inject
+    private WorldObjectOverlay worldObjectOverlay;
+
     // Set to null on shutdown while client thread tasks may still be queued, so read it once
     private volatile ClogmanPanel panel;
     private NavigationButton navButton;
@@ -188,6 +192,11 @@ public class ClogmanPlugin extends Plugin
     private final Set<PrayerRestriction> warnedPrayers = EnumSet.noneOf(PrayerRestriction.class);
     private boolean warnedCarryingHorn = false;
 
+    // Objects that are or can turn into a POH fixture, by WorldView ID, kept up to date by the
+    // spawn events so the overlay never searches the scene. Concurrent, as shutDown clears it on
+    // the Swing thread while the client thread may still be drawing or filling it.
+    private final Map<Integer, Set<TileObject>> trackedObjects = new ConcurrentHashMap<>();
+
     // Track collection log interface state
     private boolean collectionLogOpen = false;
     private boolean adventureLogOpen = false;
@@ -219,6 +228,7 @@ public class ClogmanPlugin extends Plugin
         overlayManager.add(overlay);
         overlayManager.add(popupOverlay);
         overlayManager.add(prayerOverlay);
+        overlayManager.add(worldObjectOverlay);
 
         // Create and register the side panel
         panel = new ClogmanPanel(this, itemManager, client, clientThread, chatboxItemSearch);
@@ -245,6 +255,8 @@ public class ClogmanPlugin extends Plugin
                 ClogmanPanel currentPanel = panel;
                 if (currentPanel != null)
                 {
+                    // The scene's spawn events have already fired
+                    trackLoadedObjects();
                     addLiveLogItems();
                     loadUnlockedItems();
                     recalculateAvailableItems();
@@ -263,6 +275,7 @@ public class ClogmanPlugin extends Plugin
         overlayManager.remove(overlay);
         overlayManager.remove(popupOverlay);
         overlayManager.remove(prayerOverlay);
+        overlayManager.remove(worldObjectOverlay);
         popupOverlay.clear();
         clientToolbar.removeNavigation(navButton);
         DataDownloader source = downloader;
@@ -272,7 +285,9 @@ public class ClogmanPlugin extends Plugin
             downloader = null;
         }
         forgetPlayer();
+        // Stops a queued startUp task from tracking the scene again before this clears it
         panel = null;
+        trackedObjects.clear();
         navButton = null;
         chatIconOffset = -1;
     }
@@ -503,8 +518,22 @@ public class ClogmanPlugin extends Plugin
             // Use invokeLater with retry - player object may not be ready immediately
             clientThread.invokeLater(this::tryLoadUnlockedItems);
         }
+        else if (event.getGameState() == GameState.LOADING)
+        {
+            // The scene is about to be loaded again, and every object in it spawned again
+            WorldView topLevel = client.getTopLevelWorldView();
+            if (topLevel != null)
+            {
+                trackedObjects.remove(topLevel.getId());
+            }
+            else
+            {
+                trackedObjects.clear();
+            }
+        }
         else if (event.getGameState() == GameState.LOGIN_SCREEN)
         {
+            trackedObjects.clear();
             forgetPlayer();
             popupOverlay.clear();
             loggingIn = false;
@@ -1385,12 +1414,19 @@ public class ClogmanPlugin extends Plugin
     @Subscribe
     public void onMenuEntryAdded(MenuEntryAdded event)
     {
+        MenuEntry entry = event.getMenuEntry();
+        if (blockedPohFixture(entry.getType(), entry.getIdentifier(), entry.getOption()) != null)
+        {
+            entry.setOption(ColorUtil.prependColorTag(entry.getOption(), Color.GRAY));
+            entry.setDeprioritized(true);
+            return;
+        }
+
         if (!config.restrictItemUsage() || !isStandardWorld())
         {
             return;
         }
 
-        MenuEntry entry = event.getMenuEntry();
         int itemId = getItemIdFromMenuEntry(entry);
 
         if (isLockedInGame(itemId))
@@ -1444,6 +1480,14 @@ public class ClogmanPlugin extends Plugin
                 sendLockedMessage("buy", itemManager.canonicalize(itemId));
                 return;
             }
+        }
+
+        PohFixture fixture = blockedPohFixture(event.getMenuAction(), event.getId(), event.getMenuOption());
+        if (fixture != null)
+        {
+            event.consume();
+            sendFixtureLockedMessage(fixture);
+            return;
         }
 
         if (blockPrayerClick(event))
@@ -1633,6 +1677,171 @@ public class ClogmanPlugin extends Plugin
             .build());
     }
 
+    // === POH FIXTURE RESTRICTION ===
+
+    /**
+     * The locked fixture an object is, resolving its impostor, or null. Must be called on the
+     * client thread.
+     */
+    PohFixture lockedPohFixture(TileObject object)
+    {
+        return lockedPohFixture(object.getId());
+    }
+
+    private PohFixture lockedPohFixture(int objectId)
+    {
+        if (!config.restrictPohFixtures() || !unlocksLoaded || !isStandardWorld())
+        {
+            return null;
+        }
+        PohFixture fixture = PohFixture.byObjectId(objectId);
+        if (fixture == null)
+        {
+            ObjectComposition composition = client.getObjectDefinition(objectId);
+            ObjectComposition impostor = composition != null && composition.getImpostorIds() != null
+                ? composition.getImpostor() : null;
+            fixture = impostor != null ? PohFixture.byObjectId(impostor.getId()) : null;
+        }
+        return fixture != null && isLockedInGame(fixture.getItemId()) ? fixture : null;
+    }
+
+    /**
+     * The locked fixture a menu option would use, or null if it is allowed.
+     */
+    private PohFixture blockedPohFixture(MenuAction action, int objectId, String option)
+    {
+        return PohFixture.isBlockedOption(action, option) ? lockedPohFixture(objectId) : null;
+    }
+
+    private void sendFixtureLockedMessage(PohFixture fixture)
+    {
+        ItemComposition itemComp = itemManager.getItemComposition(fixture.getItemId());
+        sendClogmanMessage("Cannot use " + fixture.getName() + " - "
+            + (itemComp != null ? itemComp.getName() : "its item") + " is locked!");
+        sendUnlockOptions(fixture.getItemId());
+    }
+
+    /**
+     * The tracked objects of each WorldView, as a live view.
+     */
+    Collection<Set<TileObject>> getTrackedObjects()
+    {
+        return Collections.unmodifiableCollection(trackedObjects.values());
+    }
+
+    private void track(TileObject object)
+    {
+        WorldView worldView = object.getWorldView();
+        if (worldView != null && mayBeFixture(object.getId()))
+        {
+            trackedObjects.computeIfAbsent(worldView.getId(), id -> ConcurrentHashMap.newKeySet()).add(object);
+        }
+    }
+
+    private boolean mayBeFixture(int objectId)
+    {
+        if (PohFixture.byObjectId(objectId) != null)
+        {
+            return true;
+        }
+        ObjectComposition composition = client.getObjectDefinition(objectId);
+        return composition != null && PohFixture.mayBeFixture(objectId, composition.getImpostorIds());
+    }
+
+    private void untrack(TileObject object)
+    {
+        WorldView worldView = object.getWorldView();
+        Set<TileObject> inView = worldView != null ? trackedObjects.get(worldView.getId()) : null;
+        if (inView != null)
+        {
+            inView.remove(object);
+        }
+    }
+
+    // Tracks the objects already in the scene when the plugin starts while logged in
+    private void trackLoadedObjects()
+    {
+        WorldView topLevel = client.getTopLevelWorldView();
+        if (topLevel == null)
+        {
+            return;
+        }
+        trackLoadedObjects(topLevel);
+        if (topLevel.worldViews() != null)
+        {
+            for (WorldView worldView : topLevel.worldViews())
+            {
+                trackLoadedObjects(worldView);
+            }
+        }
+    }
+
+    private void trackLoadedObjects(WorldView worldView)
+    {
+        Scene scene = worldView.getScene();
+        Tile[][][] tiles = scene != null ? scene.getTiles() : null;
+        if (tiles == null)
+        {
+            return;
+        }
+        for (Tile[][] plane : tiles)
+        {
+            for (Tile[] column : plane)
+            {
+                for (Tile tile : column)
+                {
+                    if (tile == null)
+                    {
+                        continue;
+                    }
+                    GameObject[] objects = tile.getGameObjects();
+                    for (GameObject object : objects != null ? objects : new GameObject[0])
+                    {
+                        if (object != null)
+                        {
+                            track(object);
+                        }
+                    }
+                    if (tile.getDecorativeObject() != null)
+                    {
+                        track(tile.getDecorativeObject());
+                    }
+                }
+            }
+        }
+    }
+
+    @Subscribe
+    public void onGameObjectSpawned(GameObjectSpawned event)
+    {
+        track(event.getGameObject());
+    }
+
+    @Subscribe
+    public void onGameObjectDespawned(GameObjectDespawned event)
+    {
+        untrack(event.getGameObject());
+    }
+
+    // The mounted Xeric's talismans are wall decorations
+    @Subscribe
+    public void onDecorativeObjectSpawned(DecorativeObjectSpawned event)
+    {
+        track(event.getDecorativeObject());
+    }
+
+    @Subscribe
+    public void onDecorativeObjectDespawned(DecorativeObjectDespawned event)
+    {
+        untrack(event.getDecorativeObject());
+    }
+
+    @Subscribe
+    public void onWorldViewUnloaded(WorldViewUnloaded event)
+    {
+        trackedObjects.remove(event.getWorldView().getId());
+    }
+
     // === EQUIPPED ITEM WARNING ===
 
     @Subscribe
@@ -1788,7 +1997,11 @@ public class ClogmanPlugin extends Plugin
             .type(ChatMessageType.CONSOLE)
             .runeLiteFormattedMessage(message)
             .build());
+        sendUnlockOptions(itemId);
+    }
 
+    private void sendUnlockOptions(int itemId)
+    {
         // Show the way with the fewest missing clog items, and what the alternatives are
         List<String> requiredItems = getRequiredClogItems(itemId);
         if (!requiredItems.isEmpty())

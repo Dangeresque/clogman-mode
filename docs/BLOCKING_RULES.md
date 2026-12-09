@@ -35,8 +35,8 @@ recipe tables do not record (see Rule 2).
 
 The generator is the only source of item blocking rules. The plugin reads its
 output and adds nothing except brand-new Collection Log slots read from the live
-client. The one exception is a small static table in the plugin
-(`PrayerRestriction`) that maps the prayers unlocked by Collection Log items to
+client. The exceptions are two small static tables in the plugin. The first
+(`PrayerRestriction`) maps the prayers unlocked by Collection Log items to
 those items (see Restrict Prayers in §6):
 
 | Prayer | Collection Log item | Unlock varbit | Quick-prayer bit | Policy |
@@ -48,6 +48,30 @@ those items (see Restrict Prayers in §6):
 
 The quick-prayer bit of a prayer is its prayer ID, param `630` of its prayer
 object in the game cache.
+
+The second (`PohFixture`) maps the player-owned house fixtures that only a
+Collection Log item can build to the item that builds them (see Restrict POH
+Fixtures in §6). A fixture is locked exactly when that item is locked, so its
+dependencies, Unlock Exceptions and manual locks all come from the data file:
+
+| Fixture | POH object IDs | Locked while this item is locked | Which needs |
+|---|---|---|---|
+| Ornate rejuvenation pool | `29241`, `40848` (Frozen), `49993` (Fiery) | Anti-venom(4) (`12905`) | Zulrah's scales |
+| Occult altar | `31858`-`31861`, shown by the multiloc `29150` | Pharaoh's sceptre (uncharged) (`26945`) | itself |
+| Ancient altar | `29147` | Pharaoh's sceptre (uncharged) (`26945`) | itself |
+| Wilderness obelisk | `31554` | Ancient crystal (`21804`) | itself |
+| Mounted Xeric's talisman | `33411`-`33415`, `33419` (wall decorations) | Xeric's talisman (inert) (`13392`) | itself |
+
+Only these house objects are matched. The Desert Treasure ancient altar
+(`6552`), the Wilderness obelisks, plain rejuvenation pools (`29239`, `40846`)
+and the mounted Digsite pendants (`33416`-`33418`, `33420`) are never touched.
+A house occult altar spawns as `29150`, whose impostor (chosen by the spellbook
+varbit `4070`) is the altar shown, so the plugin always resolves an object's
+impostor before matching it. `test_live_data.py` checks that each fixture's
+wiki facility (`text:ornate rejuvenation pool`, `text:occult altar`,
+`text:ancient altar`, `text:obelisk (construction)` and
+`text:mounted xeric's talisman`) has the same strict and drop-free
+dependencies as its item.
 
 ## 3. Data format: `v2/clog_restrictions.json`
 
@@ -258,6 +282,7 @@ Ticked means the restriction is enforced.
 | Restrict Item Usage | On | Locked items are greyed out and their restricted menu actions are blocked. |
 | Restrict Bank Withdraw | On | `Withdraw` options are blocked for locked items in the bank. |
 | Restrict Prayers | On | While the account has Rigour, Augury or Preserve but its prayer scroll is locked, activating the prayer is blocked, as are ticking it in the quick-prayer setup and activating quick-prayers while it is ticked. The prayer is dimmed with a red lock. Zeal permanently replaces Piety, so it is never blocked: while the Horn of Bran is locked it gets an amber outline and tooltip and a chat warning once per session when it is on. Choosing "Yes." to give up a locked Horn of Bran (which unlocks Zeal) is blocked, and carrying one is warned about once per session. Deactivating prayers, untoggling quick-prayers and Setup are never blocked, and prayers are never turned off for the player. |
+| Restrict POH Fixtures | On | While the item that builds a house fixture is locked (see §2), every option that uses it is greyed out, deprioritized and blocked with a chat message listing what unlocks it, in your own house and in anyone else's. `Examine`, `Remove`, `Revert`, `Remove-decorations`, `Walk here` and `Cancel` are never blocked. The fixture is also greyed out in the world with a translucent fill and a red padlock, and gets a red outline while hovered; the model itself is never changed, so this works with the GPU and 117 HD plugins. Applies on standard worlds. |
 
 Restricted menu actions are verbs that gain value from an item: `Wear`,
 `Wield`, `Equip`, `Eat`, `Drink`, `Use`, `Read`, `Open`, `Rub`, `Break`,
