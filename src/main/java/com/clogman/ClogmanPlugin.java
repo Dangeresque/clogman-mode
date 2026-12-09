@@ -1427,6 +1427,18 @@ public class ClogmanPlugin extends Plugin
             return;
         }
 
+        // A worn item keeps only the options that manage it or take resources out of it
+        int wornSlot = WornItems.slotOf(entry.getParam1());
+        if (wornSlot >= 0)
+        {
+            if (WornItems.isBlockedOption(entry.getType(), entry.getOption()) && isLockedInGame(wornItemId(wornSlot)))
+            {
+                entry.setOption(ColorUtil.prependColorTag(entry.getOption(), Color.GRAY));
+                entry.setDeprioritized(true);
+            }
+            return;
+        }
+
         int itemId = getItemIdFromMenuEntry(entry);
 
         if (isLockedInGame(itemId))
@@ -1498,6 +1510,18 @@ public class ClogmanPlugin extends Plugin
         // Block usage of locked items
         if (config.restrictItemUsage())
         {
+            int wornSlot = WornItems.slotOf(event.getParam1());
+            if (wornSlot >= 0)
+            {
+                int itemId = wornItemId(wornSlot);
+                if (WornItems.isBlockedOption(event.getMenuAction(), event.getMenuOption()) && isLockedInGame(itemId))
+                {
+                    event.consume();
+                    sendLockedMessage("use", itemManager.canonicalize(itemId));
+                }
+                return;
+            }
+
             String option = Text.removeTags(event.getMenuOption()).toLowerCase();
             if (isRestrictedAction(option))
             {
@@ -1517,7 +1541,9 @@ public class ClogmanPlugin extends Plugin
             String option = Text.removeTags(event.getMenuOption()).toLowerCase();
             if (option.startsWith("withdraw"))
             {
-                int itemId = event.getItemId();
+                // A potion storage row holds the Withdraw options, but not the potion
+                int itemId = event.getParam1() == net.runelite.api.gameval.InterfaceID.Bankmain.POTIONSTORE_ITEMS
+                    ? potionStorageItemId(event.getParam0()) : event.getItemId();
                 if (isLockedInGame(itemId))
                 {
                     event.consume();
@@ -1525,6 +1551,22 @@ public class ClogmanPlugin extends Plugin
                 }
             }
         }
+    }
+
+    /**
+     * The item in a worn items container slot, or -1 if it is empty.
+     */
+    private int wornItemId(int slot)
+    {
+        ItemContainer worn = client.getItemContainer(net.runelite.api.gameval.InventoryID.WORN);
+        Item item = worn != null ? worn.getItem(slot) : null;
+        return item != null ? item.getId() : -1;
+    }
+
+    private int potionStorageItemId(int childIndex)
+    {
+        Widget potions = client.getWidget(net.runelite.api.gameval.InterfaceID.Bankmain.POTIONSTORE_ITEMS);
+        return PotionStorage.itemId(potions != null ? potions.getDynamicChildren() : null, childIndex);
     }
 
     // === PRAYER RESTRICTION ===

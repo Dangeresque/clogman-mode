@@ -9,7 +9,8 @@ import javax.inject.Inject;
 import java.awt.*;
 
 /**
- * Overlay that dims locked items in inventory and bank
+ * Overlay that dims locked items in the inventory, the bank, the bank's potion storage and worn
+ * equipment
  */
 public class ClogmanOverlay extends WidgetItemOverlay
 {
@@ -26,6 +27,14 @@ public class ClogmanOverlay extends WidgetItemOverlay
 
         showOnInventory();
         showOnBank();
+        // Each stored potion's sprite is an item widget, so it is drawn like a bank item
+        drawAfterLayer(net.runelite.api.gameval.InterfaceID.Bankmain.POTIONSTORE_ITEMS);
+        showOnEquipment();
+        // The bank's worn items view draws each item inside its slot's own layer
+        for (int slot : WornItems.bankSlotComponents())
+        {
+            drawAfterLayer(slot);
+        }
     }
 
     @Override
