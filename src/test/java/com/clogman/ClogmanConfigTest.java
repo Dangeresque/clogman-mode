@@ -56,6 +56,7 @@ public class ClogmanConfigTest
         assertTrue(items.get("restrictBankWithdraw").description().endsWith("Default: On."));
         assertTrue(items.get("restrictPrayers").description().endsWith("Default: On."));
         assertTrue(items.get("restrictPohFixtures").description().endsWith("Default: On."));
+        assertTrue(items.get("restrictSailingFacilities").description().endsWith("Default: On."));
         assertTrue(items.get("unlockCraftableClogItems").description().endsWith("Default: On."));
         assertTrue(items.get("unlockAllClueItems").description().endsWith("Default: Off."));
         assertTrue(items.get("unlockAllShopBuyable").description().endsWith("Default: Off."));
@@ -82,6 +83,18 @@ public class ClogmanConfigTest
         assertTrue(new ClogmanConfig()
         {
         }.restrictPohFixtures());
+    }
+
+    @Test
+    public void restrictSailingFacilitiesIsTheSixthRestriction()
+    {
+        ConfigItem item = items().get("restrictSailingFacilities");
+        assertEquals("Restrict Sailing Facilities", item.name());
+        assertEquals(ClogmanConfig.restrictionsSection, item.section());
+        assertEquals(5, item.position());
+        assertTrue(new ClogmanConfig()
+        {
+        }.restrictSailingFacilities());
     }
 
     @Test

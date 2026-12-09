@@ -22,6 +22,24 @@ POH_FIXTURE_ITEMS = {
     "text:mounted xeric's talisman": 13392,  # Xeric's talisman (inert)
 }
 
+# Every item each curated Sailing facility in SailingFacility.java needs, by its facility key
+SAILING_FACILITY_ITEMS = {
+    "text:dragon cannon": (31406, 31996, 32115),  # Dragon nails, Dragon metal sheet, Dragon cannon barrel
+    "text:dragon salvaging hook": (31406, 31961, 31996),  # + Broken dragon hook
+    "text:cotton trawling net": (31959,),  # Ray barbs
+    "text:hemp trawling net": (31959,),
+    "text:gale catcher": (31952,),  # Swift albatross feather
+    "text:fathom pearl": (31406, 31946, 31996),  # + Echo pearl
+    "text:chum spreader": (31954,),  # Narwhal horn
+    "text:greater teleport focus (facility)": (31949,),  # Bottled storm
+    "text:dragon keel": (32017,),  # Dragon keel parts, which also drop
+    "text:dragon helm": (31996,),
+    "text:rosewood mast and cotton sails": (31406,),
+    "text:fremennik sail": (35029,),  # Fremennik sail fabric
+    "text:ghostly sail": (35031,),  # Ghostly sail fabric
+    "text:rosewood cargo hold": (31406,),
+}
+
 SOURCE_FILES = ("collection_log", "recipes", "items", "shop_lines", "drop_lines", "ge_items", "item_options")
 
 
@@ -106,6 +124,33 @@ class TestLiveData(unittest.TestCase):
                 expected_free = entry.get("clog_dependencies_drop_free", expected)
             self.assertEqual(set(strict.deps(key)), {frozenset(s) for s in expected}, key)
             self.assertEqual(set(drop_free.deps(key)), {frozenset(s) for s in expected_free}, key)
+
+    def _item_deps(self, item_id, drop_free):
+        if str(item_id) in self.clog:
+            return [frozenset([item_id])]
+        entry = self.derived[item_id]
+        deps = entry["clog_dependencies"]
+        if drop_free:
+            deps = entry.get("clog_dependencies_drop_free", deps)
+        # The output writes "needs no Collection Log item" as no ways at all
+        return [frozenset(s) for s in deps] or [frozenset()]
+
+    @staticmethod
+    def _all_of(options_per_item):
+        # Needing every item: one way to get each, with any way that needs more than another dropped
+        combined = {frozenset()}
+        for options in options_per_item:
+            combined = {have | option for have in combined for option in options}
+        return {s for s in combined if not any(other < s for other in combined)}
+
+    def test_sailing_facilities_need_what_their_items_need(self):
+        strict, drop_free = self.model.strict(), self.model.drop_free()
+        for key, item_ids in SAILING_FACILITY_ITEMS.items():
+            self.assertIn(key, self.model.facilities, key)
+            expected = self._all_of(self._item_deps(i, False) for i in item_ids)
+            expected_free = self._all_of(self._item_deps(i, True) for i in item_ids)
+            self.assertEqual(set(strict.deps(key)), expected, key)
+            self.assertEqual(set(drop_free.deps(key)), expected_free, key)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import net.runelite.api.DecorativeObject;
 import net.runelite.api.GameObject;
 import net.runelite.api.Point;
 import net.runelite.api.TileObject;
+import net.runelite.api.WorldEntity;
 import net.runelite.api.WorldView;
 import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
@@ -22,16 +23,21 @@ import net.runelite.client.ui.overlay.OverlayPosition;
 import net.runelite.client.ui.overlay.outline.ModelOutlineRenderer;
 
 /**
- * Greys out locked objects in the 3D world: a translucent fill over the object, a padlock on it
- * and, while hovered, a red outline. It only draws over the scene, so no model is changed, and it
- * works the same with the GPU and 117 HD plugins. Every position comes from the object's own
- * methods, which project through the object's WorldView.
+ * Marks locked objects in the 3D world. A locked POH fixture or interactive boat facility, whose
+ * options are blocked, is greyed out: a translucent fill over it, a padlock on it and, while
+ * hovered, a red outline. A locked passive part of the player's own boat, which is never blocked,
+ * only gets an amber outline and a warning badge, so the deck stays readable.
+ * <p>
+ * It only draws over the scene, so no model is changed, and it works the same with the GPU and
+ * 117 HD plugins. Every position comes from the object's own methods, which project through the
+ * object's WorldView, so boat parts are placed on their boat.
  */
 class WorldObjectOverlay extends Overlay
 {
     private static final Color FILL_COLOR = new Color(40, 40, 40, 80);
     private static final Color BORDER_COLOR = new Color(170, 50, 50, 160);
     private static final Color LOCK_COLOR = new Color(220, 40, 40);
+    private static final Color WARN_COLOR = new Color(255, 176, 0);
     private static final Stroke BORDER_STROKE = new BasicStroke(1f);
     private static final Stroke SHACKLE_STROKE = new BasicStroke(2f);
 
@@ -54,7 +60,7 @@ class WorldObjectOverlay extends Overlay
     @Override
     public Dimension render(Graphics2D graphics)
     {
-        if (!config.restrictPohFixtures() || !plugin.isStandardWorld())
+        if (!config.restrictPohFixtures() && !config.restrictSailingFacilities() || !plugin.isStandardWorld())
         {
             return null;
         }
@@ -73,10 +79,38 @@ class WorldObjectOverlay extends Overlay
     private void render(Graphics2D graphics, TileObject object, Point mouse)
     {
         WorldView worldView = object.getWorldView();
-        if (worldView == null || object.getPlane() != worldView.getPlane() || plugin.lockedPohFixture(object) == null)
+        if (worldView == null || object.getPlane() != worldView.getPlane())
         {
             return;
         }
+        // A boat drawn over another is hidden, and so are its parts
+        WorldEntity boat = plugin.worldEntityOf(worldView);
+        if (boat != null && boat.isHiddenForOverlap())
+        {
+            return;
+        }
+        if (plugin.lockedPohFixture(object) != null)
+        {
+            drawBlocked(graphics, object, mouse);
+            return;
+        }
+        SailingFacility facility = plugin.lockedSailingFacility(object);
+        if (facility == null)
+        {
+            return;
+        }
+        if (facility.isInteractive())
+        {
+            drawBlocked(graphics, object, mouse);
+        }
+        else if (boat != null && boat.getOwnerType() == WorldEntity.OWNER_TYPE_SELF_PLAYER)
+        {
+            drawWarned(graphics, object);
+        }
+    }
+
+    private void drawBlocked(Graphics2D graphics, TileObject object, Point mouse)
+    {
         // The hull follows the model; the clickbox is boxier but is what the mouse hits
         Shape clickbox = object.getClickbox();
         Shape hull = convexHull(object);
@@ -108,6 +142,22 @@ class WorldObjectOverlay extends Overlay
         }
     }
 
+    // No fill, as a keel or sail covers much of the boat
+    private void drawWarned(Graphics2D graphics, TileObject object)
+    {
+        outlineRenderer.drawOutline(object, 2, WARN_COLOR, 2);
+        Shape area = convexHull(object);
+        if (area == null)
+        {
+            area = object.getClickbox();
+        }
+        Rectangle bounds = area != null ? area.getBounds() : null;
+        if (bounds != null && bounds.width > 0 && bounds.height > 0)
+        {
+            drawWarning(graphics, (int) bounds.getCenterX(), (int) bounds.getCenterY());
+        }
+    }
+
     private static Shape convexHull(TileObject object)
     {
         if (object instanceof GameObject)
@@ -132,5 +182,15 @@ class WorldObjectOverlay extends Overlay
         graphics.fillRect(x - 5, y - 1, 10, 7);
         graphics.setColor(Color.BLACK);
         graphics.fillRect(x - 1, y + 1, 2, 3);
+    }
+
+    // A 10 by 10 "!" badge centred here
+    private static void drawWarning(Graphics2D graphics, int x, int y)
+    {
+        graphics.setColor(WARN_COLOR);
+        graphics.fillOval(x - 5, y - 5, 10, 10);
+        graphics.setColor(Color.BLACK);
+        graphics.fillRect(x - 1, y - 3, 2, 4);
+        graphics.fillRect(x - 1, y + 2, 2, 1);
     }
 }

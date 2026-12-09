@@ -197,6 +197,9 @@ public class ClogmanPlugin extends Plugin
     // the Swing thread while the client thread may still be drawing or filling it.
     private final Map<Integer, Set<TileObject>> trackedObjects = new ConcurrentHashMap<>();
 
+    // Locked passive parts of the player's own boat they have been told about this session
+    private final Set<SailingFacility> warnedBoatParts = EnumSet.noneOf(SailingFacility.class);
+
     // Track collection log interface state
     private boolean collectionLogOpen = false;
     private boolean adventureLogOpen = false;
@@ -748,6 +751,7 @@ public class ClogmanPlugin extends Plugin
         equippedWarnings.reset();
         warnedPrayers.clear();
         warnedCarryingHorn = false;
+        warnedBoatParts.clear();
     }
 
     private void clearSavedItems()
@@ -1415,7 +1419,8 @@ public class ClogmanPlugin extends Plugin
     public void onMenuEntryAdded(MenuEntryAdded event)
     {
         MenuEntry entry = event.getMenuEntry();
-        if (blockedPohFixture(entry.getType(), entry.getIdentifier(), entry.getOption()) != null)
+        if (blockedPohFixture(entry.getType(), entry.getIdentifier(), entry.getOption()) != null
+            || blockedSailingFacility(entry.getType(), entry.getIdentifier(), entry.getOption()) != null)
         {
             entry.setOption(ColorUtil.prependColorTag(entry.getOption(), Color.GRAY));
             entry.setDeprioritized(true);
@@ -1499,6 +1504,14 @@ public class ClogmanPlugin extends Plugin
         {
             event.consume();
             sendFixtureLockedMessage(fixture);
+            return;
+        }
+
+        SailingFacility facility = blockedSailingFacility(event.getMenuAction(), event.getId(), event.getMenuOption());
+        if (facility != null)
+        {
+            event.consume();
+            sendFacilityLockedMessage("Cannot use " + facility.getName(), facility);
             return;
         }
 
@@ -1739,12 +1752,21 @@ public class ClogmanPlugin extends Plugin
         PohFixture fixture = PohFixture.byObjectId(objectId);
         if (fixture == null)
         {
-            ObjectComposition composition = client.getObjectDefinition(objectId);
-            ObjectComposition impostor = composition != null && composition.getImpostorIds() != null
-                ? composition.getImpostor() : null;
-            fixture = impostor != null ? PohFixture.byObjectId(impostor.getId()) : null;
+            int impostorId = impostorId(objectId);
+            fixture = impostorId != -1 ? PohFixture.byObjectId(impostorId) : null;
         }
         return fixture != null && isLockedInGame(fixture.getItemId()) ? fixture : null;
+    }
+
+    /**
+     * The ID of the object a multiloc shows now, or -1 if it is no multiloc or shows nothing.
+     */
+    private int impostorId(int objectId)
+    {
+        ObjectComposition composition = client.getObjectDefinition(objectId);
+        ObjectComposition impostor = composition != null && composition.getImpostorIds() != null
+            ? composition.getImpostor() : null;
+        return impostor != null ? impostor.getId() : -1;
     }
 
     /**
@@ -1763,6 +1785,149 @@ public class ClogmanPlugin extends Plugin
         sendUnlockOptions(fixture.getItemId());
     }
 
+    // === SAILING FACILITY RESTRICTION ===
+
+    /**
+     * The locked boat facility an object is, resolving its impostor, or null. Must be called on the
+     * client thread.
+     */
+    SailingFacility lockedSailingFacility(TileObject object)
+    {
+        return lockedSailingFacility(object.getId());
+    }
+
+    private SailingFacility lockedSailingFacility(int objectId)
+    {
+        if (!config.restrictSailingFacilities() || !unlocksLoaded || !isStandardWorld())
+        {
+            return null;
+        }
+        SailingFacility facility = SailingFacility.byObjectId(objectId);
+        if (facility == null)
+        {
+            int impostorId = impostorId(objectId);
+            facility = impostorId != -1 ? SailingFacility.byObjectId(impostorId) : null;
+        }
+        return facility != null && isAnyItemLocked(facility) ? facility : null;
+    }
+
+    // Called each frame by the overlay, so it allocates nothing
+    private boolean isAnyItemLocked(SailingFacility facility)
+    {
+        for (int itemId : facility.getItemIds())
+        {
+            if (isLockedInGame(itemId))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Integer> lockedItems(SailingFacility facility)
+    {
+        List<Integer> locked = new ArrayList<>();
+        for (int itemId : facility.getItemIds())
+        {
+            if (isLockedInGame(itemId))
+            {
+                locked.add(itemId);
+            }
+        }
+        return locked;
+    }
+
+    /**
+     * The locked interactive facility a menu option would use, or null if it is allowed. Passive
+     * boat parts are never blocked.
+     */
+    private SailingFacility blockedSailingFacility(MenuAction action, int objectId, String option)
+    {
+        if (!PohFixture.isObjectOption(action))
+        {
+            return null;
+        }
+        SailingFacility facility = lockedSailingFacility(objectId);
+        return facility != null && facility.blocks(action, option) ? facility : null;
+    }
+
+    /**
+     * The boat a WorldView belongs to, or null for the main world.
+     */
+    WorldEntity worldEntityOf(WorldView worldView)
+    {
+        WorldView topLevel = client.getTopLevelWorldView();
+        if (worldView == null || topLevel == null || worldView.getId() == topLevel.getId())
+        {
+            return null;
+        }
+        return topLevel.worldEntities().byIndex(worldView.getId());
+    }
+
+    boolean isOwnBoat(WorldView worldView)
+    {
+        WorldEntity boat = worldEntityOf(worldView);
+        return boat != null && boat.getOwnerType() == WorldEntity.OWNER_TYPE_SELF_PLAYER;
+    }
+
+    // "<lead> - A and B are locked!", then how to unlock them
+    private void sendFacilityLockedMessage(String lead, SailingFacility facility)
+    {
+        List<Integer> locked = lockedItems(facility);
+        List<String> names = new ArrayList<>();
+        Set<String> required = new LinkedHashSet<>();
+        for (int itemId : locked)
+        {
+            ItemComposition itemComp = itemManager.getItemComposition(itemId);
+            names.add(itemComp != null ? itemComp.getName() : String.valueOf(itemId));
+            required.addAll(getRequiredClogItems(itemId));
+        }
+        if (names.isEmpty())
+        {
+            return;
+        }
+        sendClogmanMessage(lead + " - " + joinNames(names) + (names.size() == 1 ? " is" : " are") + " locked!");
+        if (locked.size() == 1)
+        {
+            sendUnlockOptions(locked.get(0));
+        }
+        else
+        {
+            sendUnlockVia(new ArrayList<>(required), "");
+        }
+    }
+
+    /**
+     * Tells the player once a session about each locked passive part of their own boat, which is
+     * never blocked.
+     */
+    private void warnAboutOwnBoat()
+    {
+        if (!config.restrictSailingFacilities() || !unlocksLoaded || !isStandardWorld())
+        {
+            return;
+        }
+        for (Set<TileObject> inView : trackedObjects.values())
+        {
+            for (TileObject object : inView)
+            {
+                SailingFacility facility = lockedSailingFacility(object);
+                if (facility != null && !facility.isInteractive() && !warnedBoatParts.contains(facility)
+                    && isOwnBoat(object.getWorldView()))
+                {
+                    warnedBoatParts.add(facility);
+                    sendFacilityLockedMessage("Your boat has a locked " + facility.getName(), facility);
+                }
+            }
+        }
+    }
+
+    @Subscribe
+    public void onGameTick(GameTick event)
+    {
+        warnAboutOwnBoat();
+    }
+
     /**
      * The tracked objects of each WorldView, as a live view.
      */
@@ -1774,20 +1939,22 @@ public class ClogmanPlugin extends Plugin
     private void track(TileObject object)
     {
         WorldView worldView = object.getWorldView();
-        if (worldView != null && mayBeFixture(object.getId()))
+        if (worldView != null && isWorthTracking(object.getId()))
         {
             trackedObjects.computeIfAbsent(worldView.getId(), id -> ConcurrentHashMap.newKeySet()).add(object);
         }
     }
 
-    private boolean mayBeFixture(int objectId)
+    // Whether an object is or can turn into a POH fixture or a boat facility
+    private boolean isWorthTracking(int objectId)
     {
-        if (PohFixture.byObjectId(objectId) != null)
+        if (PohFixture.byObjectId(objectId) != null || SailingFacility.byObjectId(objectId) != null)
         {
             return true;
         }
         ObjectComposition composition = client.getObjectDefinition(objectId);
-        return composition != null && PohFixture.mayBeFixture(objectId, composition.getImpostorIds());
+        int[] impostorIds = composition != null ? composition.getImpostorIds() : null;
+        return PohFixture.mayBeFixture(objectId, impostorIds) || SailingFacility.mayBeFacility(objectId, impostorIds);
     }
 
     private void untrack(TileObject object)
@@ -1876,6 +2043,13 @@ public class ClogmanPlugin extends Plugin
     public void onDecorativeObjectDespawned(DecorativeObjectDespawned event)
     {
         untrack(event.getDecorativeObject());
+    }
+
+    // A boat's WorldView: track whatever its scene already holds
+    @Subscribe
+    public void onWorldViewLoaded(WorldViewLoaded event)
+    {
+        trackLoadedObjects(event.getWorldView());
     }
 
     @Subscribe
@@ -2045,7 +2219,11 @@ public class ClogmanPlugin extends Plugin
     private void sendUnlockOptions(int itemId)
     {
         // Show the way with the fewest missing clog items, and what the alternatives are
-        List<String> requiredItems = getRequiredClogItems(itemId);
+        sendUnlockVia(getRequiredClogItems(itemId), describeAlternatives(itemId));
+    }
+
+    private void sendUnlockVia(List<String> requiredItems, String alternatives)
+    {
         if (!requiredItems.isEmpty())
         {
             String reqMessage = new ChatMessageBuilder()
@@ -2054,7 +2232,7 @@ public class ClogmanPlugin extends Plugin
                 .append(ChatColorType.HIGHLIGHT)
                 .append(String.join(", ", requiredItems))
                 .append(ChatColorType.NORMAL)
-                .append(describeAlternatives(itemId))
+                .append(alternatives)
                 .build();
 
             chatMessageManager.queue(QueuedMessage.builder()

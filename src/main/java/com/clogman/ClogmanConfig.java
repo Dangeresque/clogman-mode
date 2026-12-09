@@ -109,6 +109,18 @@ public interface ClogmanConfig extends Config
         return true;
     }
 
+    @ConfigItem(
+        keyName = "restrictSailingFacilities",
+        name = "Restrict Sailing Facilities",
+        description = "Grey out and block using boat facilities built from locked items, such as the dragon cannon, on any boat, and mark locked parts of your own boat, such as a dragon keel, without blocking them. Default: On.",
+        section = restrictionsSection,
+        position = 5
+    )
+    default boolean restrictSailingFacilities()
+    {
+        return true;
+    }
+
     // === UNLOCK EXCEPTIONS SECTION ===
     // These replace the old restrict* unlock rules, which had the opposite
     // polarity. UnlockExceptionsMigration carries old settings over.

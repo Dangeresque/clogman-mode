@@ -73,6 +73,40 @@ wiki facility (`text:ornate rejuvenation pool`, `text:occult altar`,
 `text:mounted xeric's talisman`) has the same strict and drop-free
 dependencies as its item.
 
+The third (`SailingFacility`) maps the boat facilities that only Collection
+Log items can build to every item they need (see Restrict Sailing Facilities in
+§6). A facility is locked while any of its items is locked. Each object ID is
+one boat size or state, and every part is a `GameObject` in its boat's
+WorldView. Interactive facilities are blocked; passive parts never are, because
+blocking the helm, the sails or the cargo hold could strand a player at sea or
+trap their cargo:
+
+| Facility | Boat object IDs | Locked while any of these is locked | Kind |
+|---|---|---|---|
+| Dragon cannon | `59452` | Dragon nails (`31406`), Dragon metal sheet (`31996`), Dragon cannon barrel (`32115`) | interactive |
+| Dragon salvaging hook | `60489` (raft), `60496`, `60509`, `60510` (large) | Dragon nails, Broken dragon hook (`31961`), Dragon metal sheet | interactive |
+| Cotton trawling net | `59758`, `59762`, `59766` (large starboard and port) | Ray barbs (`31959`) | interactive |
+| Hemp trawling net | `59757`, `59761`, `59765` | Ray barbs | interactive |
+| Gale catcher | `59685` (off), `59686` (on) | Swift albatross feather (`31952`) | interactive |
+| Fathom pearl | `59768` | Dragon nails, Echo pearl (`31946`), Dragon metal sheet | interactive |
+| Chum spreader | `59751`-`59754` | Narwhal horn (`31954`) | interactive |
+| Greater teleportation focus | `59716` | Bottled storm (`31949`) | passive: its only option is `Modify` |
+| Dragon keel | `59522`, `59529` | Dragon keel parts (`32017`) | passive |
+| Dragon helm (rosewood steering) | multilocs `59572`, `59594`, `59616`, shown as `59573`/`59574`, `59595`/`59596`, `59617`/`59618` (in use/idle) | Dragon metal sheet | passive |
+| Rosewood mast and cotton sails | `59536`, `59543`, `59550` (the mast) | Dragon nails | passive |
+| Fremennik sail | `63915`, `63917`, `63919` | Fremennik sail fabric (`35029`) | passive |
+| Ghostly sail | `63916`, `63918`, `63920` | Ghostly sail fabric (`35031`) | passive |
+| Rosewood cargo hold | multilocs `60257`, `60271`, `60285`, shown as `60601`/`60602`, `60627`/`60628`, `60641`/`60642` (empty/holding cargo) | Dragon nails | passive |
+
+Lower tiers, the cotton sails objects (`29508`, `29518`, `29528`, shared with the
+unrestricted ironwood mast), the rosewood hull (which logs can also build) and
+the cosmetic trims, paints and flags are never touched. A Dragon keel can be
+built from Dragon keel parts or Large dragon keel parts. Both drop and both
+need Dragon metal sheet otherwise, so the smaller parts stand for both, and
+Unlock All Drop-Obtainable Items frees the keel. `test_live_data.py` checks that
+each facility's wiki facility has the strict and drop-free dependencies of
+needing all of its items.
+
 ## 3. Data format: `v2/clog_restrictions.json`
 
 The schema version is part of the path, so an older plugin can never misread
@@ -283,6 +317,7 @@ Ticked means the restriction is enforced.
 | Restrict Bank Withdraw | On | `Withdraw` options are blocked for locked items in the bank, including the potion storage, where locked potions are dimmed like bank items. A potion storage row holds the `Withdraw` options and its sprite holds the potion, so the potion is found from the row clicked. Choosing which dose to withdraw (`1 Dose` to `4 Dose`), favouriting, depositing and examining are never blocked. |
 | Restrict Prayers | On | While the account has Rigour, Augury or Preserve but its prayer scroll is locked, activating the prayer is blocked, as are ticking it in the quick-prayer setup and activating quick-prayers while it is ticked. The prayer is dimmed with a red lock. Zeal permanently replaces Piety, so it is never blocked: while the Horn of Bran is locked it gets an amber outline and tooltip and a chat warning once per session when it is on. Choosing "Yes." to give up a locked Horn of Bran (which unlocks Zeal) is blocked, and carrying one is warned about once per session. Deactivating prayers, untoggling quick-prayers and Setup are never blocked, and prayers are never turned off for the player. |
 | Restrict POH Fixtures | On | While the item that builds a house fixture is locked (see §2), every option that uses it is greyed out, deprioritized and blocked with a chat message listing what unlocks it, in your own house and in anyone else's. `Examine`, `Remove`, `Revert`, `Remove-decorations`, `Walk here` and `Cancel` are never blocked. The fixture is also greyed out in the world with a translucent fill and a red padlock, and gets a red outline while hovered; the model itself is never changed, so this works with the GPU and 117 HD plugins. Applies on standard worlds. |
+| Restrict Sailing Facilities | On | While any item a boat facility needs is locked (see §2), every option that uses an interactive facility, such as the dragon cannon's `Operate` or the gale catcher's `Activate`, is greyed out, deprioritized and blocked with a chat message naming the locked items and what unlocks them, on your boat and on anyone else's. `Examine`, `Remove`, `Walk here`, `Cancel`, `Modify`, `Check-ammunition`, `Reset-ammunition`, `Raise`, `Collect-from` and `Deactivate` are never blocked, so a net's catch, a cannon's ammunition and the facility itself can always be taken back. Locked interactive facilities are greyed out in the world like house fixtures. Passive parts (the dragon keel, helm, mast, sails, cargo hold and greater teleportation focus) are never blocked, so a player can always sail home and empty the hold. On your own boat they get an amber outline and a warning badge, with no fill, and a chat warning once per part per session. Boats hidden for overlapping another are not drawn. Applies on standard worlds. |
 
 Outside worn equipment, restricted menu actions are verbs that gain value from an item: `Wear`,
 `Wield`, `Equip`, `Eat`, `Drink`, `Use`, `Read`, `Open`, `Rub`, `Break`,
@@ -331,6 +366,10 @@ containers. Some things cannot be prevented and rely on the player's honour:
 - **Existing Grand Exchange offers.** Confirming a new or modified buy offer for
   a locked item is blocked, but the plugin cannot abort offers. A buy offer
   placed before the item was locked (or with the plugin off) keeps running.
+- **Boat parts already built.** A locked keel, helm, mast, sail or cargo hold
+  keeps working: the plugin only marks it on your own boat and warns once per
+  session, because blocking it could strand you at sea or trap your cargo.
+  Cosmetic trims, paints and flags are never restricted.
 - **Prayers already on.** The plugin never turns a prayer off. If a restricted
   prayer is already on, for example at login, it shows a chat warning once per
   prayer per session.
