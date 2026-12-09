@@ -3,10 +3,14 @@ package com.clogman;
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.function.IntPredicate;
+import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.widgets.WidgetType;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public class GrandExchangeResultsTest
@@ -183,5 +187,45 @@ public class GrandExchangeResultsTest
             int expected = clicked < 3 ? 10 : 20;
             assertEquals(expected, GrandExchangeResults.itemId(children, GrandExchangeResults.groupStart(clicked)));
         }
+    }
+
+    private static final int SELL = 1;
+    private static final IntPredicate LOCKED_10 = id -> id == 10;
+    private static final IntPredicate MUST_NOT_BE_CALLED = id ->
+    {
+        throw new AssertionError("Checked item " + id);
+    };
+
+    @Test
+    public void onlyTheConfirmButtonConfirmsAnOffer()
+    {
+        assertTrue(GrandExchangeResults.isOfferConfirm(InterfaceID.GeOffers.SETUP_CONFIRM));
+        assertFalse(GrandExchangeResults.isOfferConfirm(InterfaceID.GeOffers.DETAILS_MODIFY));
+        assertFalse(GrandExchangeResults.isOfferConfirm(-1));
+    }
+
+    @Test
+    public void buyOfferForALockedItemIsBlocked()
+    {
+        assertTrue(GrandExchangeResults.blocksBuyOffer(GrandExchangeResults.OFFER_TYPE_BUY, 10, LOCKED_10));
+    }
+
+    @Test
+    public void sellOfferIsNeverBlockedOrChecked()
+    {
+        assertFalse(GrandExchangeResults.blocksBuyOffer(SELL, 10, MUST_NOT_BE_CALLED));
+    }
+
+    @Test
+    public void buyOfferForAnUnlockedItemIsAllowed()
+    {
+        assertFalse(GrandExchangeResults.blocksBuyOffer(GrandExchangeResults.OFFER_TYPE_BUY, 20, LOCKED_10));
+    }
+
+    @Test
+    public void buyOfferWithoutAnItemIsNeverChecked()
+    {
+        assertFalse(GrandExchangeResults.blocksBuyOffer(GrandExchangeResults.OFFER_TYPE_BUY, 0, MUST_NOT_BE_CALLED));
+        assertFalse(GrandExchangeResults.blocksBuyOffer(GrandExchangeResults.OFFER_TYPE_BUY, -1, MUST_NOT_BE_CALLED));
     }
 }

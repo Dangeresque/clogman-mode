@@ -12,6 +12,7 @@ import net.runelite.api.widgets.ComponentID;
 import net.runelite.api.widgets.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.api.gameval.VarPlayerID;
+import net.runelite.api.gameval.VarbitID;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.chat.ChatColorType;
 import net.runelite.client.chat.ChatMessageBuilder;
@@ -1408,6 +1409,20 @@ public class ClogmanPlugin extends Plugin
                 ? GrandExchangeResults.itemId(results.getDynamicChildren(), GrandExchangeResults.groupStart(event.getParam0()))
                 : -1;
             if (isLockedInGame(itemId))
+            {
+                event.consume();
+                sendLockedMessage("buy", itemManager.canonicalize(itemId));
+                return;
+            }
+        }
+
+        // Block confirming a buy offer for a locked item, which catches the routes that skip the
+        // search results ("Buy again" from the history, modifying an offer). Selling is never blocked.
+        if (config.restrictGrandExchange() && GrandExchangeResults.isOfferConfirm(event.getParam1()))
+        {
+            int itemId = client.getVarpValue(VarPlayerID.TRADINGPOST_SEARCH);
+            if (GrandExchangeResults.blocksBuyOffer(client.getVarbitValue(VarbitID.GE_NEWOFFER_TYPE), itemId,
+                this::isLockedInGame))
             {
                 event.consume();
                 sendLockedMessage("buy", itemManager.canonicalize(itemId));

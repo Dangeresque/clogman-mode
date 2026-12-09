@@ -241,7 +241,7 @@ Ticked means the restriction is enforced.
 
 | Option | Default | Behaviour |
 |---|---|---|
-| Restrict Grand Exchange | On | Locked items are greyed out in Grand Exchange search results, and clicking one is blocked with a chat message listing what unlocks it. Applies at the Grand Exchange (region `12598`) on standard worlds. |
+| Restrict Grand Exchange | On | Locked items are greyed out in Grand Exchange search results, and clicking one is blocked with a chat message listing what unlocks it (at the Grand Exchange, region `12598`). Confirming a buy offer for a locked item is also blocked, which covers the routes that skip the search results: "Buy again" from the offer history and modifying an offer. Selling is never restricted. Applies on standard worlds. |
 | Restrict Item Usage | On | Locked items are greyed out and their restricted menu actions are blocked. |
 | Restrict Bank Withdraw | On | `Withdraw` options are blocked for locked items in the bank. |
 
@@ -289,8 +289,9 @@ containers. Some things cannot be prevented and rely on the player's honour:
   by a skilling action) have no menu action to block.
 - **Already-equipped items.** The plugin cannot unequip anything. When a locked
   item is equipped, it shows a chat warning once per item per session.
-- **Grand Exchange edge cases.** Modifying an existing offer and the "buy again"
-  history bypass the search results, so they are not blocked.
+- **Existing Grand Exchange offers.** Confirming a new or modified buy offer for
+  a locked item is blocked, but the plugin cannot abort offers. A buy offer
+  placed before the item was locked (or with the plugin off) keeps running.
 - **Trading, ground items and other players.** Picking up, trading for or
   receiving a locked item is not blocked. Using it is.
 - **Manual overrides.** Players can unlock or lock any item by hand from the side
