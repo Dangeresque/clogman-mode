@@ -133,6 +133,9 @@ public class ClogmanPlugin extends Plugin
     @Inject
     private ClogmanUnlockPopupOverlay popupOverlay;
 
+    @Inject
+    private PrayerOverlay prayerOverlay;
+
     // Set to null on shutdown while client thread tasks may still be queued, so read it once
     private volatile ClogmanPanel panel;
     private NavigationButton navButton;
@@ -180,6 +183,11 @@ public class ClogmanPlugin extends Plugin
     // Locked items the player has been told they are wearing this session
     private final EquippedWarnings equippedWarnings = new EquippedWarnings();
 
+    // Restricted prayers the player has been told are on this session, and whether they have been
+    // told they carry a locked Horn of Bran
+    private final Set<PrayerRestriction> warnedPrayers = EnumSet.noneOf(PrayerRestriction.class);
+    private boolean warnedCarryingHorn = false;
+
     // Track collection log interface state
     private boolean collectionLogOpen = false;
     private boolean adventureLogOpen = false;
@@ -210,6 +218,7 @@ public class ClogmanPlugin extends Plugin
         loadRestrictionData();
         overlayManager.add(overlay);
         overlayManager.add(popupOverlay);
+        overlayManager.add(prayerOverlay);
 
         // Create and register the side panel
         panel = new ClogmanPanel(this, itemManager, client, clientThread, chatboxItemSearch);
@@ -240,6 +249,8 @@ public class ClogmanPlugin extends Plugin
                     loadUnlockedItems();
                     recalculateAvailableItems();
                     warnAboutEquippedItems();
+                    warnAboutPrayers();
+                    warnAboutCarryingHorn();
                     currentPanel.refresh();
                 }
             });
@@ -251,6 +262,7 @@ public class ClogmanPlugin extends Plugin
     {
         overlayManager.remove(overlay);
         overlayManager.remove(popupOverlay);
+        overlayManager.remove(prayerOverlay);
         popupOverlay.clear();
         clientToolbar.removeNavigation(navButton);
         DataDownloader source = downloader;
@@ -601,6 +613,8 @@ public class ClogmanPlugin extends Plugin
         loadUnlockedItems();
         recalculateAvailableItems();
         warnAboutEquippedItems();
+        warnAboutPrayers();
+        warnAboutCarryingHorn();
 
         DataSwitch target = dataSwitch;
         Integer updatedRevision = target != null ? target.takeUpdatedRevision() : null;
@@ -703,6 +717,8 @@ public class ClogmanPlugin extends Plugin
         availableItems = Collections.emptySet();
         unlocksLoaded = false;
         equippedWarnings.reset();
+        warnedPrayers.clear();
+        warnedCarryingHorn = false;
     }
 
     private void clearSavedItems()
@@ -1430,6 +1446,11 @@ public class ClogmanPlugin extends Plugin
             }
         }
 
+        if (blockPrayerClick(event))
+        {
+            return;
+        }
+
         // Block usage of locked items
         if (config.restrictItemUsage())
         {
@@ -1462,6 +1483,156 @@ public class ClogmanPlugin extends Plugin
         }
     }
 
+    // === PRAYER RESTRICTION ===
+
+    /**
+     * Whether a prayer is restricted: the account has it, but its Collection Log item is locked.
+     * Must be called on the client thread.
+     */
+    boolean isPrayerRestricted(PrayerRestriction prayer)
+    {
+        return config.restrictPrayers() && unlocksLoaded && isStandardWorld()
+            && client.getVarbitValue(prayer.getUnlockVarbit()) == 1 && isLockedInGame(prayer.getItemId());
+    }
+
+    /**
+     * Blocks turning a restricted prayer on and choosing to give up a locked Horn of Bran. Prayers
+     * are never turned off for the player. Returns whether the click was blocked.
+     */
+    private boolean blockPrayerClick(MenuOptionClicked event)
+    {
+        if (!config.restrictPrayers() || !unlocksLoaded)
+        {
+            return false;
+        }
+
+        if (event.getMenuAction() == MenuAction.WIDGET_CONTINUE
+            && event.getParam1() == net.runelite.api.gameval.InterfaceID.Chatmenu.OPTIONS)
+        {
+            if (isLockedInGame(PrayerRestriction.ZEAL.getItemId()) && isHornOfBranConfirm(event.getParam0()))
+            {
+                event.consume();
+                sendClogmanMessage("Horn of Bran is locked - choosing Yes would unlock Zeal.");
+                return true;
+            }
+            return false;
+        }
+
+        int groupId = event.getParam1() >>> 16;
+        if (!PrayerRestriction.isPrayerInterface(groupId))
+        {
+            return false;
+        }
+        // The quick-prayers of the Ruinous Powers book are kept apart and hold none of these prayers
+        int quickPrayers = client.getVarbitValue(VarbitID.PRAYERBOOK) == 0
+            ? client.getVarbitValue(VarbitID.QUICKPRAYER_SELECTED) : 0;
+        List<PrayerRestriction> blocked = PrayerRestriction.blockedByClick(groupId, event.getMenuOption(),
+            event.getMenuTarget(), quickPrayers, this::isPrayerRestricted);
+        if (blocked.isEmpty())
+        {
+            return false;
+        }
+
+        event.consume();
+        if (PrayerRestriction.ORB_GROUPS.contains(groupId))
+        {
+            List<String> names = new ArrayList<>();
+            for (PrayerRestriction prayer : blocked)
+            {
+                names.add(prayer.getPrayerName());
+            }
+            sendClogmanMessage("Cannot activate quick-prayers - untick " + String.join(", ", names)
+                + " in Setup first, as " + (blocked.size() == 1 ? "its prayer scroll is" : "their prayer scrolls are")
+                + " locked!");
+        }
+        else
+        {
+            PrayerRestriction prayer = blocked.get(0);
+            sendClogmanMessage("Cannot activate " + prayer.getPrayerName() + " - " + prayer.getItemName()
+                + " is locked!");
+        }
+        return true;
+    }
+
+    private boolean isHornOfBranConfirm(int optionIndex)
+    {
+        Widget options = client.getWidget(net.runelite.api.gameval.InterfaceID.Chatmenu.OPTIONS);
+        Widget[] children = options != null ? options.getDynamicChildren() : null;
+        // The title is the first child and the options follow it
+        if (children == null || optionIndex <= 0 || optionIndex >= children.length
+            || children[0] == null || children[optionIndex] == null)
+        {
+            return false;
+        }
+        return PrayerRestriction.isHornOfBranConfirm(children[0].getText(), children[optionIndex].getText());
+    }
+
+    @Subscribe
+    public void onVarbitChanged(VarbitChanged event)
+    {
+        for (PrayerRestriction prayer : PrayerRestriction.values())
+        {
+            if (event.getVarbitId() == prayer.getActiveVarbit() || event.getVarbitId() == prayer.getUnlockVarbit())
+            {
+                warnAboutPrayers();
+                return;
+            }
+        }
+    }
+
+    /**
+     * Prayers are never turned off for the player, so tell them once per session when a restricted
+     * prayer is on. Must be called on the client thread.
+     */
+    private void warnAboutPrayers()
+    {
+        for (PrayerRestriction prayer : PrayerRestriction.activeRestricted(client::getVarbitValue, this::isPrayerRestricted))
+        {
+            if (warnedPrayers.add(prayer))
+            {
+                sendClogmanMessage(prayer.isHardBlocked()
+                    ? prayer.getPrayerName() + " is on, but " + prayer.getItemName() + " is locked!"
+                    : "Zeal is allowed (it replaces Piety), but Horn of Bran is not in your collection log.");
+            }
+        }
+    }
+
+    /**
+     * Tells the player once per session when they carry a locked Horn of Bran, which Camelot would
+     * trade for Zeal. Must be called on the client thread.
+     */
+    private void warnAboutCarryingHorn()
+    {
+        PrayerRestriction zeal = PrayerRestriction.ZEAL;
+        if (warnedCarryingHorn || !config.restrictPrayers() || !unlocksLoaded || !isStandardWorld()
+            || client.getVarbitValue(zeal.getUnlockVarbit()) == 1 || !isLockedInGame(zeal.getItemId()))
+        {
+            return;
+        }
+        ItemContainer inventory = client.getItemContainer(net.runelite.api.gameval.InventoryID.INV);
+        if (inventory != null && inventory.contains(zeal.getItemId()))
+        {
+            warnedCarryingHorn = true;
+            sendClogmanMessage("You are carrying a locked Horn of Bran. Entering Camelot will offer to unlock Zeal"
+                + " with it: choose No.");
+        }
+    }
+
+    private void sendClogmanMessage(String text)
+    {
+        String message = new ChatMessageBuilder()
+            .append(ChatColorType.HIGHLIGHT)
+            .append("Clogman: ")
+            .append(ChatColorType.NORMAL)
+            .append(text)
+            .build();
+
+        chatMessageManager.queue(QueuedMessage.builder()
+            .type(ChatMessageType.CONSOLE)
+            .runeLiteFormattedMessage(message)
+            .build());
+    }
+
     // === EQUIPPED ITEM WARNING ===
 
     @Subscribe
@@ -1470,6 +1641,10 @@ public class ClogmanPlugin extends Plugin
         if (event.getContainerId() == InventoryID.EQUIPMENT.getId())
         {
             warnAboutEquippedItems();
+        }
+        else if (event.getContainerId() == net.runelite.api.gameval.InventoryID.INV)
+        {
+            warnAboutCarryingHorn();
         }
     }
 

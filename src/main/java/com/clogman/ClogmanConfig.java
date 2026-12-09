@@ -85,6 +85,18 @@ public interface ClogmanConfig extends Config
         return true;
     }
 
+    @ConfigItem(
+        keyName = "restrictPrayers",
+        name = "Restrict Prayers",
+        description = "Block activating Rigour, Augury and Preserve while their prayer scroll is locked, and warn about Zeal and the Horn of Bran while the horn is locked. Default: On.",
+        section = restrictionsSection,
+        position = 3
+    )
+    default boolean restrictPrayers()
+    {
+        return true;
+    }
+
     // === UNLOCK EXCEPTIONS SECTION ===
     // These replace the old restrict* unlock rules, which had the opposite
     // polarity. UnlockExceptionsMigration carries old settings over.

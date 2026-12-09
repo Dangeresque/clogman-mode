@@ -33,8 +33,21 @@ recipe tables do not record (see Rule 2).
 | OSRS Wiki: `Module:Collection_log/data.json`, the Bucket API (`infobox_item`, `recipe` with `page_name_sub`, `storeline`, `dropsline`) and wikitext `options` for multi-page item titles | Daily GitHub Action (Python generator) | `v2/clog_restrictions.json` and a human-readable `CHANGELOG.md` on the `data` branch |
 | Live OSRS client (Collection Log enums `2102` / `3721`) | Plugin (Java 11) | Blocks any Collection Log slot added to the game after the last data refresh, tracks the player's unlocks and enforces restrictions |
 
-The generator is the only source of blocking rules. The plugin reads its output
-and adds nothing except brand-new Collection Log slots read from the live client.
+The generator is the only source of item blocking rules. The plugin reads its
+output and adds nothing except brand-new Collection Log slots read from the live
+client. The one exception is a small static table in the plugin
+(`PrayerRestriction`) that maps the prayers unlocked by Collection Log items to
+those items (see Restrict Prayers in §6):
+
+| Prayer | Collection Log item | Unlock varbit | Quick-prayer bit | Policy |
+|---|---|---|---|---|
+| Rigour | Dexterous prayer scroll (`21034`) | `5451` | `24` | Blocked |
+| Augury | Arcane prayer scroll (`21079`) | `5452` | `27` | Blocked |
+| Preserve | Torn prayer scroll (`21047`) | `5453` | `28` | Blocked |
+| Zeal | Horn of Bran (`34679`) | `16578` | `26` (shared with Piety) | Warned about only |
+
+The quick-prayer bit of a prayer is its prayer ID, param `630` of its prayer
+object in the game cache.
 
 ## 3. Data format: `v2/clog_restrictions.json`
 
@@ -244,6 +257,7 @@ Ticked means the restriction is enforced.
 | Restrict Grand Exchange | On | Locked items are greyed out in Grand Exchange search results, and clicking one is blocked with a chat message listing what unlocks it (at the Grand Exchange, region `12598`). Confirming a buy offer for a locked item is also blocked, which covers the routes that skip the search results: "Buy again" from the offer history and modifying an offer. Selling is never restricted. Applies on standard worlds. |
 | Restrict Item Usage | On | Locked items are greyed out and their restricted menu actions are blocked. |
 | Restrict Bank Withdraw | On | `Withdraw` options are blocked for locked items in the bank. |
+| Restrict Prayers | On | While the account has Rigour, Augury or Preserve but its prayer scroll is locked, activating the prayer is blocked, as are ticking it in the quick-prayer setup and activating quick-prayers while it is ticked. The prayer is dimmed with a red lock. Zeal permanently replaces Piety, so it is never blocked: while the Horn of Bran is locked it gets an amber outline and tooltip and a chat warning once per session when it is on. Choosing "Yes." to give up a locked Horn of Bran (which unlocks Zeal) is blocked, and carrying one is warned about once per session. Deactivating prayers, untoggling quick-prayers and Setup are never blocked, and prayers are never turned off for the player. |
 
 Restricted menu actions are verbs that gain value from an item: `Wear`,
 `Wield`, `Equip`, `Eat`, `Drink`, `Use`, `Read`, `Open`, `Rub`, `Break`,
@@ -292,6 +306,20 @@ containers. Some things cannot be prevented and rely on the player's honour:
 - **Existing Grand Exchange offers.** Confirming a new or modified buy offer for
   a locked item is blocked, but the plugin cannot abort offers. A buy offer
   placed before the item was locked (or with the plugin off) keeps running.
+- **Prayers already on.** The plugin never turns a prayer off. If a restricted
+  prayer is already on, for example at login, it shows a chat warning once per
+  prayer per session.
+- **Horn of Bran by keyboard.** Choosing "Yes." in the Horn of Bran dialog with
+  the keyboard (`1`) skips the menu, so only clicking it is
+  blocked. Carrying a locked horn shows a warning to choose No.
+- **Deadeye and Mystic Vigour.** Their prayer scrolls are untradeable, so an
+  account can only have these prayers by getting the scroll, which fills its
+  Collection Log slot. They are not restricted.
+- **Other account unlocks.** Items such as the Rite of vile transference,
+  Teleport anchoring scroll, Fractured Archive elemental fragments, Ash covered
+  tome and Saradomin's light unlock something for the account when used.
+  Restrict Item Usage covers the item itself while it is locked, but an unlock
+  the account already has keeps working and has nothing left to block.
 - **Trading, ground items and other players.** Picking up, trading for or
   receiving a locked item is not blocked. Using it is.
 - **Manual overrides.** Players can unlock or lock any item by hand from the side

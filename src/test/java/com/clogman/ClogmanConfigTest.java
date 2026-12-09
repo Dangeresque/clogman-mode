@@ -54,6 +54,7 @@ public class ClogmanConfigTest
         assertTrue(items.get("restrictGrandExchange").description().endsWith("Default: On."));
         assertTrue(items.get("restrictItemUsage").description().endsWith("Default: On."));
         assertTrue(items.get("restrictBankWithdraw").description().endsWith("Default: On."));
+        assertTrue(items.get("restrictPrayers").description().endsWith("Default: On."));
         assertTrue(items.get("unlockCraftableClogItems").description().endsWith("Default: On."));
         assertTrue(items.get("unlockAllClueItems").description().endsWith("Default: Off."));
         assertTrue(items.get("unlockAllShopBuyable").description().endsWith("Default: Off."));
