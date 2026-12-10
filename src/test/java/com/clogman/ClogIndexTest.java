@@ -1,5 +1,6 @@
 package com.clogman;
 
+import com.clogman.ClogIndex.ItemSet;
 import com.clogman.ClogIndex.LogSlot;
 import com.clogman.ClogmanPlugin.ClogItem;
 import com.clogman.ClogmanPlugin.DerivedItem;
@@ -190,6 +191,171 @@ public class ClogIndexTest
         assertEquals(Collections.singletonList(shield), added.derivedItems);
         // The old index still has the derived item own it, for whoever is still reading it
         assertSame(shield, before.findDerived(70));
+    }
+
+    private static DerivedItem derived(int id, List<List<Integer>> deps, List<List<Integer>> dropFree)
+    {
+        DerivedItem derived = derived("Piece " + id, id);
+        derived.clogDependencies = deps;
+        derived.clogDependenciesDropFree = dropFree;
+        return derived;
+    }
+
+    private static List<List<Integer>> ways(Integer[]... ways)
+    {
+        List<List<Integer>> result = new ArrayList<>();
+        for (Integer[] way : ways)
+        {
+            result.add(Arrays.asList(way));
+        }
+        return result;
+    }
+
+    private static Integer[] of(Integer... ids)
+    {
+        return ids;
+    }
+
+    private static ItemSet set(int id, Integer... pieces)
+    {
+        return new ItemSet(id, "Set " + id, Arrays.asList(pieces));
+    }
+
+    /**
+     * Clog items 1 (also 11), 2, 3 and 4; derived pieces 40 and 41 need 3 and 4, but only 40 drops
+     * pre-made; 42 needs 2 unless drops are free; 43 needs 1 or 2; 44 needs 3 and 4, or 1.
+     */
+    private static ClogIndex setsIndex()
+    {
+        Map<Integer, ClogItem> items = new LinkedHashMap<>(index().items);
+        items.put(3, item("Cloth"));
+        items.put(4, item("Notes"));
+        return new ClogIndex(items, Arrays.asList(
+            derived(40, ways(of(3, 4)), ways(of(4))),
+            derived(41, ways(of(3, 4)), null),
+            derived(42, ways(of(2)), Collections.emptyList()),
+            derived(43, ways(of(1), of(2)), null),
+            derived(44, ways(of(4, 3), of(1)), null)));
+    }
+
+    @Test
+    public void setNeedsEveryRestrictedPiece()
+    {
+        // 11 is a variant of clog item 1, 999 is restricted by nothing
+        DerivedItem set = setsIndex().withItemSets(Collections.singletonList(set(100, 11, 2, 999))).findDerived(100);
+        assertEquals("Set 100", set.name);
+        assertEquals(Collections.singletonList(100), set.getAllItemIds());
+        assertEquals(ways(of(1, 2)), set.getClogDependencies());
+        assertNull(set.clogDependenciesDropFree);
+        assertFalse(set.isDropObtainable());
+    }
+
+    @Test
+    public void setIsFreedOfDropsOnlyAsFarAsAllItsPiecesAre()
+    {
+        ClogIndex index = setsIndex().withItemSets(Arrays.asList(set(101, 40, 41), set(102, 40), set(103, 42, 999)));
+
+        // 41 still needs the cloth when drops are free, so the set does too
+        assertEquals(ways(of(3, 4)), index.findDerived(101).getEffectiveDependencies(true));
+        assertNull(index.findDerived(101).clogDependenciesDropFree);
+        assertEquals(ways(of(3, 4)), index.findDerived(102).getEffectiveDependencies(false));
+        assertEquals(ways(of(4)), index.findDerived(102).getEffectiveDependencies(true));
+        // Nothing left to need once drops are free
+        assertEquals(ways(of(2)), index.findDerived(103).getEffectiveDependencies(false));
+        assertEquals(Collections.emptyList(), index.findDerived(103).clogDependenciesDropFree);
+    }
+
+    @Test
+    public void setTakesEveryCombinationOfItsPiecesWaysKeepingTheSmallest()
+    {
+        ClogIndex index = setsIndex().withItemSets(Arrays.asList(set(104, 43, 2), set(105, 43, 40), set(106, 44, 43)));
+        // Needing 2 already covers the way through 1 and 2
+        assertEquals(ways(of(2)), index.findDerived(104).getClogDependencies());
+        assertEquals(ways(of(1, 3, 4), of(2, 3, 4)), index.findDerived(105).getClogDependencies());
+        // {1} covers {1, 2} and {1, 3, 4}, leaving {2, 3, 4}; smallest first, items in order
+        assertEquals(ways(of(1), of(2, 3, 4)), index.findDerived(106).getClogDependencies());
+    }
+
+    @Test
+    public void setWaysAreCappedLikeTheData()
+    {
+        List<DerivedItem> pieces = new ArrayList<>();
+        Integer[] pieceIds = new Integer[8];
+        for (int i = 0; i < 8; i++)
+        {
+            pieceIds[i] = 60 + i;
+            pieces.add(derived(60 + i, ways(of(200 + 2 * i), of(201 + 2 * i)), null));
+        }
+        ClogIndex index = new ClogIndex(index().items, pieces).withItemSets(Collections.singletonList(set(107, pieceIds)));
+
+        List<List<Integer>> deps = index.findDerived(107).getClogDependencies();
+        assertEquals(50, deps.size());
+        assertEquals(Arrays.asList(200, 202, 204, 206, 208, 210, 212, 214), deps.get(0));
+    }
+
+    @Test
+    public void manyWaysPerPieceAreCappedAsTheyAreCombined()
+    {
+        // 50 ways for each of 5 pieces would be 50^5 combinations if they weren't cut down as they go
+        List<DerivedItem> pieces = new ArrayList<>();
+        Integer[] pieceIds = new Integer[5];
+        for (int i = 0; i < 5; i++)
+        {
+            List<List<Integer>> deps = new ArrayList<>();
+            for (int j = 0; j < 50; j++)
+            {
+                deps.add(Collections.singletonList(1000 * (i + 1) + j));
+            }
+            pieceIds[i] = 70 + i;
+            pieces.add(derived(70 + i, deps, null));
+        }
+        ClogIndex index = new ClogIndex(index().items, pieces).withItemSets(Collections.singletonList(set(112, pieceIds)));
+
+        List<List<Integer>> deps = index.findDerived(112).getClogDependencies();
+        assertEquals(50, deps.size());
+        assertEquals(Arrays.asList(1000, 2000, 3000, 4000, 5000), deps.get(0));
+    }
+
+    @Test
+    public void setListedTwiceIsTakenOnce()
+    {
+        ClogIndex before = setsIndex();
+        ClogIndex after = before.withItemSets(Arrays.asList(set(113, 2), set(113, 3)));
+        assertEquals(before.derivedItems.size() + 1, after.derivedItems.size());
+        assertEquals(ways(of(2)), after.findDerived(113).getClogDependencies());
+    }
+
+    @Test
+    public void setOfUnrestrictedPiecesStaysUnrestricted()
+    {
+        ClogIndex before = setsIndex();
+        assertSame(before, before.withItemSets(Arrays.asList(set(108, 998, 999), set(109))));
+        assertNull(before.findDerived(108));
+    }
+
+    @Test
+    public void setWithTheIdOfAnItemIsLeftToThatItem()
+    {
+        ClogIndex before = setsIndex();
+        DerivedItem piece = before.findDerived(41);
+        // 11 is a clog item's variant, 41 a derived item's ID
+        ClogIndex after = before.withItemSets(Arrays.asList(set(11, 2), set(41, 2), set(110, 2)));
+        assertEquals((Integer) 1, after.findById(11));
+        assertNull(after.findDerived(11));
+        assertSame(piece, after.findDerived(41));
+        assertEquals(before.derivedItems.size() + 1, after.derivedItems.size());
+        // Reading the sets again for the same data adds nothing
+        assertSame(after, after.withItemSets(Arrays.asList(set(11, 2), set(41, 2), set(110, 2))));
+        // The old index is left as it was
+        assertNull(before.findDerived(110));
+    }
+
+    @Test
+    public void setOfNewLogItemsIsRestrictedByThem()
+    {
+        ClogIndex index = index().withSlots(Collections.singletonList(slot(5, "Sword")))
+            .withItemSets(Collections.singletonList(set(111, 5, 999)));
+        assertEquals(ways(of(5)), index.findDerived(111).getClogDependencies());
     }
 
     @Test

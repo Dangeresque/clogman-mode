@@ -146,11 +146,14 @@ public class ClogmanPlugin extends Plugin
     private NavigationButton navButton;
 
     // Restriction data loaded from JSON, plus any collection log slots the game has that it
-    // doesn't. Replaced, never changed, so the side panel can read it off the client thread.
+    // doesn't and the item sets with a restricted piece. Replaced, never changed, so the side
+    // panel can read it off the client thread.
     private volatile ClogIndex clogIndex = ClogIndex.EMPTY;
 
-    // Whether the game's own collection log has been read since the data was loaded
-    private boolean liveLogRead = false;
+    // Whether the game's own collection log, and its item sets, have been read since the data was
+    // loaded
+    private boolean liveSlotsRead = false;
+    private boolean liveItemSetsRead = false;
 
     // The restriction data in use, before the game's own collection log is added to it, and any
     // data waiting for the player to log out. Null if the bundled data could not be read.
@@ -391,12 +394,14 @@ public class ClogmanPlugin extends Plugin
     }
 
     /**
-     * Starts using other data. The game's own collection log is read again for it on the next login.
+     * Starts using other data. The game's own collection log and item sets are read again for it
+     * on the next login.
      */
     private void useData(RestrictionData newData)
     {
         clogIndex = new ClogIndex(newData.collectionLogItems, newData.derivedItems);
-        liveLogRead = false;
+        liveSlotsRead = false;
+        liveItemSetsRead = false;
         log.info("Using restriction data revision {} ({}): {} collection log items, {} derived items",
             newData.revision, newData.generated, newData.collectionLogItems.size(), newData.derivedItems.size());
     }
@@ -712,21 +717,35 @@ public class ClogmanPlugin extends Plugin
     }
 
     /**
-     * Adds the collection log slots the game has that the data doesn't, such as those from an
-     * update that came out after it. Must be called on the client thread.
+     * Adds what the game knows that the data doesn't: collection log slots from an update that came
+     * out after it, then the Grand Exchange item sets with restricted pieces. Must be called on the
+     * client thread.
      */
     private void addLiveLogItems()
     {
         // Other worlds can have a different log
-        if (liveLogRead || !isStandardWorld())
+        if (!isStandardWorld())
         {
             return;
         }
 
+        if (!liveSlotsRead)
+        {
+            addLiveLogSlots();
+        }
+        // After the slots, so a set made of new log items is restricted too
+        if (!liveItemSetsRead)
+        {
+            addLiveItemSets();
+        }
+    }
+
+    private void addLiveLogSlots()
+    {
         try
         {
             List<ClogIndex.LogSlot> slots = LiveLogReader.read(client);
-            liveLogRead = true;
+            liveSlotsRead = true;
             ClogIndex index = clogIndex;
             if (!index.agreesWith(slots))
             {
@@ -734,6 +753,13 @@ public class ClogmanPlugin extends Plugin
                 return;
             }
             ClogIndex withSlots = index.withSlots(slots);
+            if (withSlots != index && liveItemSetsRead)
+            {
+                // The sets were worked out without these slots, so they are worked out again
+                RestrictionData data = dataSwitch.inUse();
+                withSlots = new ClogIndex(data.collectionLogItems, data.derivedItems).withSlots(slots);
+                liveItemSetsRead = false;
+            }
             if (withSlots != index)
             {
                 int added = withSlots.items.size() - index.items.size();
@@ -752,6 +778,31 @@ public class ClogmanPlugin extends Plugin
         {
             // The data works without it
             log.warn("Could not read the game's collection log", e);
+        }
+    }
+
+    /**
+     * Restricts the item sets with a restricted piece, which the data has no recipe for.
+     */
+    private void addLiveItemSets()
+    {
+        try
+        {
+            List<ClogIndex.ItemSet> sets = LiveItemSetsReader.read(client);
+            // None at all means the game hasn't got them to hand yet
+            liveItemSetsRead = !sets.isEmpty();
+            ClogIndex index = clogIndex;
+            ClogIndex withSets = index.withItemSets(sets);
+            if (withSets != index)
+            {
+                log.info("Restricted {} item sets with a restricted piece", withSets.derivedItems.size() - index.derivedItems.size());
+                clogIndex = withSets;
+            }
+        }
+        catch (RuntimeException e)
+        {
+            // The data works without it
+            log.warn("Could not read the game's item sets", e);
         }
     }
 

@@ -31,11 +31,29 @@ recipe tables do not record (see Rule 2).
 | Source | Runs in | Produces |
 |---|---|---|
 | OSRS Wiki: `Module:Collection_log/data.json`, the Bucket API (`infobox_item`, `recipe` with `page_name_sub`, `storeline`, `dropsline`) and wikitext `options` for multi-page item titles | Daily GitHub Action (Python generator) | `v2/clog_restrictions.json` and a human-readable `CHANGELOG.md` on the `data` branch |
-| Live OSRS client (Collection Log enums `2102` / `3721`) | Plugin (Java 11) | Blocks any Collection Log slot added to the game after the last data refresh, tracks the player's unlocks and enforces restrictions |
+| Live OSRS client (Collection Log enums `2102` / `3721`, item set enum `1034`) | Plugin (Java 11) | Blocks any Collection Log slot added to the game after the last data refresh and every Grand Exchange item set with a restricted piece, tracks the player's unlocks and enforces restrictions |
 
 The generator is the only source of item blocking rules. The plugin reads its
-output and adds nothing except brand-new Collection Log slots read from the live
-client. The exceptions are two small static tables in the plugin. The first
+output and adds nothing except what it reads from the live client: brand-new
+Collection Log slots, and the Grand Exchange item sets.
+
+The OSRS Wiki has no recipe for packing an item set at a Grand Exchange clerk,
+so the data never restricts a set. The plugin reads the sets from the game's
+own enum `1034` (set item -> an enum whose key `-1` is the set itself and keys
+`0` and up are its pieces), the enum the Item Sets interfaces (`451` and its
+inventory side `430`) use. A set needs every piece, so it becomes a derived
+item whose ways to unlock it are every combination of one way for each
+restricted piece, kept subset-minimal, smallest first and at most 50, as the
+generator keeps them. A Collection Log piece needs itself; a derived piece
+brings its strict and drop-free dependencies. A set with no restricted piece
+(Rune armour, the plain d'hide and potion sets, the relic hunter sets, ...) is
+never restricted, and a set whose ID the data already has is left to the data.
+New Collection Log slots are added first, so a set of new items is restricted
+too. A restricted set is blocked like any other item (buying, withdrawing,
+using), but the Item Sets interfaces' `Pack`, `Unpack` and `Contents` options
+are never blocked, so a locked set can always be unpacked.
+
+Besides these, the plugin has three small static tables. The first
 (`PrayerRestriction`) maps the prayers unlocked by Collection Log items to
 those items (see Restrict Prayers in §6):
 
@@ -350,8 +368,9 @@ once to its exact inverse, so existing players keep identical behaviour.
 |---|---|---|
 | Keep Data Up To Date (`keepUpToDate`) | On | Once a day, downloads `v2/clog_restrictions.json` from the `data` branch of `Dangeresque/clogman-mode`. A new file is applied only while logged out. If the download fails or the file fails validation, the plugin keeps the newest valid copy it has, falling back to the bundled one. |
 
-Collection Log slots added to the game since the last data refresh are read from
-the live client and blocked immediately, whatever this option is set to.
+Collection Log slots added to the game since the last data refresh, and the
+Grand Exchange item sets, are read from the live client and blocked
+immediately, whatever this option is set to.
 
 ## 7. Enforcement scope and honour-system limits
 
