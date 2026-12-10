@@ -11,6 +11,7 @@ import net.runelite.api.events.*;
 import net.runelite.api.widgets.ComponentID;
 import net.runelite.api.widgets.InterfaceID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.gameval.VarPlayerID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.client.callback.ClientThread;
@@ -192,6 +193,14 @@ public class ClogmanPlugin extends Plugin
     private final Set<PrayerRestriction> warnedPrayers = EnumSet.noneOf(PrayerRestriction.class);
     private boolean warnedCarryingHorn = false;
 
+    // Whether the player has been told this session that the game announces new collection log
+    // items neither in chat nor in a popup
+    private boolean warnedNotificationsOff = false;
+    // Text of the native popup last read for a collection log unlock, so each popup is read once
+    // although NOTIFICATION_START reruns throughout its open animation
+    private String lastNotificationTitle;
+    private String lastNotificationMain;
+
     // Objects that are or can turn into a POH fixture, by WorldView ID, kept up to date by the
     // spawn events so the overlay never searches the scene. Concurrent, as shutDown clears it on
     // the Swing thread while the client thread may still be drawing or filling it.
@@ -266,6 +275,7 @@ public class ClogmanPlugin extends Plugin
                     warnAboutEquippedItems();
                     warnAboutPrayers();
                     warnAboutCarryingHorn();
+                    warnIfNotificationsOff();
                     currentPanel.refresh();
                 }
             });
@@ -521,6 +531,10 @@ public class ClogmanPlugin extends Plugin
             // Use invokeLater with retry - player object may not be ready immediately
             clientThread.invokeLater(this::tryLoadUnlockedItems);
         }
+        else if (event.getGameState() == GameState.HOPPING)
+        {
+            forgetNotification();
+        }
         else if (event.getGameState() == GameState.LOADING)
         {
             // The scene is about to be loaded again, and every object in it spawned again
@@ -647,6 +661,7 @@ public class ClogmanPlugin extends Plugin
         warnAboutEquippedItems();
         warnAboutPrayers();
         warnAboutCarryingHorn();
+        warnIfNotificationsOff();
 
         DataSwitch target = dataSwitch;
         Integer updatedRevision = target != null ? target.takeUpdatedRevision() : null;
@@ -751,6 +766,8 @@ public class ClogmanPlugin extends Plugin
         equippedWarnings.reset();
         warnedPrayers.clear();
         warnedCarryingHorn = false;
+        warnedNotificationsOff = false;
+        forgetNotification();
         warnedBoatParts.clear();
     }
 
@@ -1669,6 +1686,13 @@ public class ClogmanPlugin extends Plugin
     @Subscribe
     public void onVarbitChanged(VarbitChanged event)
     {
+        if (event.getVarpId() == VarPlayerID.COLLECTION_COUNT)
+        {
+            // A new slot the game told the player nothing about
+            warnIfNotificationsOff();
+            return;
+        }
+
         for (PrayerRestriction prayer : PrayerRestriction.values())
         {
             if (event.getVarbitId() == prayer.getActiveVarbit() || event.getVarbitId() == prayer.getUnlockVarbit())
@@ -2407,6 +2431,14 @@ public class ClogmanPlugin extends Plugin
         int scriptId = event.getScriptId();
         if (scriptId == ScriptID.NOTIFICATION_START || scriptId == ScriptID.NOTIFICATION_DELAY)
         {
+            if (scriptId == ScriptID.NOTIFICATION_DELAY)
+            {
+                forgetNotification();
+            }
+            else
+            {
+                readNotification();
+            }
             popupOverlay.onNotificationScript(scriptId);
         }
         else if (scriptId == COLLECTION_LOG_ITEM_SCRIPT)
@@ -2485,25 +2517,7 @@ public class ClogmanPlugin extends Plugin
         // Handle game messages for collection log unlocks
         if (event.getType() == ChatMessageType.GAMEMESSAGE)
         {
-            String message = event.getMessage();
-            // Check for collection log unlock message
-            if (message.contains("New item added to your collection log:"))
-            {
-                // Extract item name from message
-                int startIdx = message.indexOf(":") + 2;
-                String itemName = Text.removeTags(message.substring(startIdx)).trim();
-
-                // Find and unlock the item
-                Integer itemId = clogIndex.findByName(itemName);
-                if (itemId != null)
-                {
-                    unlockItem(itemId, false);
-                }
-                else
-                {
-                    log.warn("Could not find item ID for unlocked item: {}", itemName);
-                }
-            }
+            unlockFromNotification(CollectionLogNotification.parseChatItemName(event.getMessage()));
             return;
         }
 
@@ -2549,6 +2563,74 @@ public class ClogmanPlugin extends Plugin
 
         final MessageNode messageNode = event.getMessageNode();
         messageNode.setName("<img=" + chatIconOffset + ">" + name);
+    }
+
+    /**
+     * Unlocks the item a native collection log popup names. Its text is set before NOTIFICATION_START
+     * first runs, and that script reruns on every step of the open animation, so each popup's text is
+     * read once; a popup that replaces it mid-animation has different text and is read too.
+     */
+    private void readNotification()
+    {
+        if (!unlocksLoaded || !isStandardWorld())
+        {
+            return;
+        }
+
+        String title = client.getVarcStrValue(VarClientID.NOTIFICATION_TITLE);
+        String main = client.getVarcStrValue(VarClientID.NOTIFICATION_MAIN);
+        if (Objects.equals(title, lastNotificationTitle) && Objects.equals(main, lastNotificationMain))
+        {
+            return;
+        }
+        lastNotificationTitle = title;
+        lastNotificationMain = main;
+        unlockFromNotification(CollectionLogNotification.parsePopupItemName(title, main));
+    }
+
+    private void forgetNotification()
+    {
+        lastNotificationTitle = null;
+        lastNotificationMain = null;
+    }
+
+    /**
+     * Unlocks the item the game announced in chat or a popup (null if the notice was not about a
+     * collection log item). With both notices on, the second finds it already unlocked.
+     */
+    private void unlockFromNotification(String itemName)
+    {
+        if (itemName == null || !unlocksLoaded || !isStandardWorld())
+        {
+            return;
+        }
+
+        Integer itemId = clogIndex.findByName(itemName);
+        if (itemId != null)
+        {
+            unlockItem(itemId, false);
+        }
+        else
+        {
+            log.warn("Could not find item ID for unlocked item: {}", itemName);
+        }
+    }
+
+    /**
+     * Tells the player once per session when the game announces new collection log items neither in
+     * chat nor in a popup, as their unlocks then wait for the Collection Log to be opened. Must be
+     * called on the client thread.
+     */
+    private void warnIfNotificationsOff()
+    {
+        if (warnedNotificationsOff || !unlocksLoaded || !isStandardWorld()
+            || !CollectionLogNotification.isNotificationsDisabled(client.getVarbitValue(VarbitID.OPTION_COLLECTION_NEW_ITEM)))
+        {
+            return;
+        }
+        warnedNotificationsOff = true;
+        sendClogmanMessage("Turn on \"Collection log - New addition notification\" or \"New addition popup\" in the game's "
+            + "settings to unlock new items as you get them, without opening your Collection Log.");
     }
 
     /**

@@ -24,7 +24,7 @@ You'll see a message: "Clogman: Synced X new items from your collection log."
 
 Collection logs viewed from another player's house are ignored, as are Leagues, Deadman and beta worlds.
 
-New unlocks are detected automatically via the "New item added to your collection log" chat message. You may need to turn this on in your actual in-game settings.
+New unlocks are detected automatically from the game's own new item notice: the "New item added to your collection log" chat message or the "Collection log" popup, whichever you have on (the in-game "Collection log - New addition notification" and "Collection log - New addition popup" settings). If both are off, the plugin reminds you once per session, and new items only unlock when you next open your Collection Log.
 
 ## Exporting and importing unlocks
 The Export and Import buttons at the bottom of the side panel save and load your unlocks and manual locks as a JSON file. Importing only ever adds: imported unlocks are treated as manual, and imported locks never override your own.

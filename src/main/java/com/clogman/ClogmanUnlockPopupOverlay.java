@@ -14,7 +14,6 @@ import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
 import net.runelite.client.util.ImageUtil;
-import net.runelite.client.util.Text;
 
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -53,9 +52,6 @@ import java.util.Map;
 @Singleton
 public class ClogmanUnlockPopupOverlay extends Overlay
 {
-    private static final String COLLECTION_LOG_TITLE = "Collection log";
-    private static final String NEW_ITEM_PREFIX = "New item:";
-
     // How long an unlock waits for a native popup before being shown standalone. Also keeps
     // standalone popups clear of a native popup that has just closed.
     private static final long GRACE_MILLIS = 1500;
@@ -281,9 +277,8 @@ public class ClogmanUnlockPopupOverlay extends Overlay
             shrinkingFrames = 0;
         }
 
-        String itemName = COLLECTION_LOG_TITLE.equalsIgnoreCase(title)
-            ? parseNativeItemName(client.getVarcStrValue(VarClientID.NOTIFICATION_MAIN))
-            : null;
+        String itemName = CollectionLogNotification.parsePopupItemName(title,
+            client.getVarcStrValue(VarClientID.NOTIFICATION_MAIN));
         return new NativePopup(bounds, itemName, shrinkingFrames >= CLOSING_FRAMES);
     }
 
@@ -352,20 +347,6 @@ public class ClogmanUnlockPopupOverlay extends Overlay
             }
         }
         return bounds;
-    }
-
-    private static String parseNativeItemName(String mainText)
-    {
-        if (mainText == null)
-        {
-            return null;
-        }
-        String text = Text.removeTags(mainText).trim();
-        if (text.regionMatches(true, 0, NEW_ITEM_PREFIX, 0, NEW_ITEM_PREFIX.length()))
-        {
-            text = text.substring(NEW_ITEM_PREFIX.length()).trim();
-        }
-        return text.isEmpty() ? null : text;
     }
 
     private PendingPopup pollMatching(String itemName)
